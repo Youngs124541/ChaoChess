@@ -185,7 +185,7 @@ static func result_reason(game: ChessGame) -> String:
 		ChessGame.Result.STALEMATE:
 			return "Пат: у %s нет легальных ходов, но король не под шахом." % ("белых" if game.side_to_move == ChessGame.WHITE else "чёрных")
 		ChessGame.Result.DEAD_POSITION:
-			return "Мёртвая позиция: ни одна сторона не может поставить мат (недостаточно материала)."
+			return "Мёртвая позиция. Ни одна сторона не может поставить мат."
 		ChessGame.Result.THREEFOLD_REPETITION:
 			return "Троекратное повторение позиции."
 		ChessGame.Result.FIFTY_MOVE_RULE:

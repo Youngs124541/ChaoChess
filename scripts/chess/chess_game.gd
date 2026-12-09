@@ -333,7 +333,9 @@ func _is_dead_position() -> bool:
 		var t := absi(board[i])
 		if t == EMPTY or t == KING:
 			continue
-		if t == PAWN or t == ROOK or t == QUEEN:
+		if t == PAWN:
+			return _has_locked_pawn_position()
+		if t == ROOK or t == QUEEN:
 			return false
 		minors.append(Vector2i(t, ((i % width) + (i / width)) % 2))
 	if minors.size() <= 1:
@@ -343,6 +345,49 @@ func _is_dead_position() -> bool:
 		if m.x != BISHOP or m.y != shade:
 			return false
 	return true
+
+
+## Доказываем неподвижность всех пешек даже при содействии обоих королей.
+func _has_locked_pawn_position() -> bool:
+	if ep_square != ChessMove.NO_SQUARE:
+		return false
+	for i in board.size():
+		var piece := board[i]
+		if piece == EMPTY or absi(piece) == KING:
+			continue
+		if absi(piece) != PAWN:
+			return false
+		var square := Vector2i(i % width, i / width)
+		var ahead := square + Vector2i(0, signi(piece))
+		if absi(piece_at(ahead)) != PAWN:
+			return false
+		for dx in [-1, 1]:
+			if piece_at(ahead + Vector2i(dx, 0)) == -piece:
+				return false
+	return not _king_can_reach_enemy_pawn(WHITE) and not _king_can_reach_enemy_pawn(BLACK)
+
+
+func _king_can_reach_enemy_pawn(color: int) -> bool:
+	var forward := 1 if color == WHITE else -1
+	var pending: Array[Vector2i] = [king_square(color)]
+	var seen := {}
+	while not pending.is_empty():
+		var square: Vector2i = pending.pop_back()
+		if seen.has(square):
+			continue
+		seen[square] = true
+		for step: Vector2i in KING_STEPS:
+			var dest := square + step
+			if not in_bounds(dest) or piece_at(dest) == forward * PAWN:
+				continue
+			if piece_at(dest + Vector2i(-1, forward)) == -forward * PAWN or piece_at(dest + Vector2i(1, forward)) == -forward * PAWN:
+				continue
+			if piece_at(dest) == -forward * PAWN:
+				return true
+			# Игнорируем второго короля, чтобы охватить все возможные маршруты.
+			if not seen.has(dest):
+				pending.append(dest)
+	return false
 
 
 func _make(m: ChessMove) -> void:

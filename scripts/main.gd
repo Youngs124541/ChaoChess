@@ -7,10 +7,10 @@ extends Node3D
 signal move_animation_finished
 
 ## Тайминги анимации перчатки, секунды.
-@export var glove_fly_time := 0.5
-@export var glove_grab_time := 0.16
-@export var carry_time := 0.7
-@export var glove_return_time := 0.55
+@export var glove_fly_time := 0.27
+@export var glove_grab_time := 0.08
+@export var carry_time := 0.40
+@export var glove_return_time := 0.30
 @export var white_move_time := 0.4
 @export var camera_position := Vector3(0, 10.0, 8.4)
 @export var camera_target := Vector3(0, 0, -1.0)

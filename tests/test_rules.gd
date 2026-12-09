@@ -191,6 +191,9 @@ func test_no_king_capture_and_pins() -> void:
 
 
 func test_dead_position() -> void:
+	check(game("4k3/8/8/p1p1p1p1/P1P1P1P1/8/8/4K3 w - - 0 1").result == ChessGame.Result.DEAD_POSITION, "sealed pawn wall is dead")
+	check(game("4k3/8/8/p1p1p3/P1P1P3/8/8/4K3 w - - 0 1").result == ChessGame.Result.ONGOING, "king can walk around incomplete wall")
+	check(game("4k3/8/8/ppp1p1p1/PPP1P1P1/8/8/4K3 w - - 0 1").result == ChessGame.Result.ONGOING, "pawn capture opens wall")
 	check(game("8/8/8/4k3/8/8/8/4K3 w - - 0 1").result == ChessGame.Result.DEAD_POSITION, "K vs K dead")
 	check(game("8/8/8/4k3/8/8/8/4KB2 w - - 0 1").result == ChessGame.Result.DEAD_POSITION, "K+B vs K dead")
 	check(game("8/8/8/4k3/8/8/8/4KN2 w - - 0 1").result == ChessGame.Result.DEAD_POSITION, "K+N vs K dead")
