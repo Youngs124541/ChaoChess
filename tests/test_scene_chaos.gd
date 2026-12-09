@@ -24,8 +24,21 @@ func run_async(p_tree: SceneTree) -> void:
 	await test_rook_step_by_clicks()
 	await test_check_blocks_cards()
 	await test_restart_during_card()
+	await test_scripted_card_promotion()
 	main.queue_free()
 	await frames(2)
+
+
+func test_scripted_card_promotion() -> void:
+	main.forced_hands = [[E], []]
+	main.load_test_position(7)
+	main._play_queue = PackedStringArray(["E:a7a8n"])
+	main._play_next_scripted()
+	await wait_animation()
+	check(main.game.width == 10 and main.game.piece_at(vsq("a8")) == ChessGame.KNIGHT
+		and main.game.history.size() == 1 and main.game.hand(ChessGame.WHITE).is_empty(),
+		"scripted expansion commits an explicitly chosen underpromotion")
+	main.forced_hands.clear()
 
 
 ## Клетка по устойчивому имени на доске, которую сейчас показывает сцена.

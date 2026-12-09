@@ -324,16 +324,16 @@ func _has_extra_action(color: int) -> bool:
 	return false
 
 
-## Крепость может разрушить «Расширение» любой стороны: по новым краям короли
-## обходят стену. «Сжатие» только убирает пустые клетки и маршрутов не создаёт,
-## «Косой шаг» требует ладьи, а в крепости есть только пешки и короли.
+## Проверяем обход на самой широкой доске, которую позволяют оставшиеся
+## карты. Сжатие убирает пустые клетки и не создаёт новых маршрутов.
 func _wall_can_be_opened() -> bool:
 	if width >= MAX_WIDTH:
 		return false
+	var expansions := 0
 	for color in [WHITE, BLACK]:
-		if activations_left(color) <= 0:
-			continue
-		for c in hands[color]:
-			if c.kind == Card.EXPAND:
-				return true
-	return false
+		expansions += mini(hand_kinds(color).count(Card.EXPAND), activations_left(color))
+	if expansions == 0:
+		return false
+	var wider := _clone_light()
+	wider._resize_board(mini(width + 2 * expansions, MAX_WIDTH))
+	return wider._king_can_reach_enemy_pawn(WHITE) or wider._king_can_reach_enemy_pawn(BLACK)

@@ -399,6 +399,9 @@ func test_pawn_fortress_with_cards() -> void:
 	var probe := ChessGame.new()
 	probe.load_fen(g.to_fen())
 	check(probe.result == ChessGame.Result.ONGOING, "10-wide wall with open edges is not dead even without cards")
+	var sealed := "4k3/8/8/p1p1p1p1/P1P1P1Pp/7P/8/4K3 w - - 0 1"
+	check(game(sealed, [E], [E]).result == ChessGame.Result.DEAD_POSITION,
+		"expansion does not prevent a draw when both kings are still blocked")
 
 
 func test_wide_fen() -> void:

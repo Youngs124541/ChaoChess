@@ -681,6 +681,13 @@ func _play_next_scripted() -> void:
 			var g := view_game()
 			click_square(g.square_from_name(mv.substr(0, 2)))
 			click_square(g.square_from_name(mv.substr(2, 2)))
+			if mv.length() == 5:
+				var promotion := "pnbrqk".find(mv[4].to_lower()) + 1
+				if not hud.is_promotion_open() or promotion not in ChessGame.PROMOTION_CHOICES:
+					cancel_card_mode()
+					push_error("Scripted card promotion is illegal: " + u)
+					return
+				_on_promotion_chosen(promotion)
 		if only_preview:
 			_play_next_scripted.call_deferred()
 		elif not confirm_card_action():

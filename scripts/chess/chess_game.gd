@@ -492,9 +492,8 @@ func _has_locked_pawn_position() -> bool:
 		for dx in [-1, 1]:
 			if piece_at(ahead + Vector2i(dx, 0)) == -piece:
 				return false
-	if _wall_can_be_opened():
-		return false
-	return not _king_can_reach_enemy_pawn(WHITE) and not _king_can_reach_enemy_pawn(BLACK)
+	return not _king_can_reach_enemy_pawn(WHITE) and not _king_can_reach_enemy_pawn(BLACK) \
+		and not _wall_can_be_opened()
 
 
 ## Есть ли у стороны полное действие помимо обычного хода (карты в подклассе).
