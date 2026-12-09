@@ -553,13 +553,20 @@ func _is_dead_position() -> bool:
 		if t == ROOK or t == QUEEN:
 			return false
 		minors.append(Vector2i(t, posmod((i % width) - file_shift() + (i / width), 2)))
-	if minors.size() <= 1:
+	if minors.is_empty():
 		return true
+	if minors.size() == 1:
+		return not _terrain_can_enable_mate()
 	var shade := minors[0].y
 	for m in minors:
 		if m.x != BISHOP or m.y != shade:
 			return false
-	return true
+	return not _terrain_can_enable_mate()
+
+
+## Преграда и раскол могут отнять поля отступления у короля.
+func _terrain_can_enable_mate() -> bool:
+	return has_barrier() or has_rift()
 
 
 ## Доказываем неподвижность всех пешек даже при содействии обоих королей.
@@ -595,7 +602,7 @@ func _has_extra_action(_color: int) -> bool:
 	return false
 
 
-## Может ли что-то кроме ходов разрушить пешечную крепость (карта «Расширение»).
+## Могут ли карты или геометрия открыть пешечную крепость.
 func _wall_can_be_opened() -> bool:
 	return false
 

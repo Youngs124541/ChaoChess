@@ -6,6 +6,7 @@ extends RefCounted
 ## Эффекты читаются и без звука — звук лишь подчёркивает материал.
 
 const RATE := 22050
+const PLAYER_GROUP := &"chaos_sfx_players"
 static var _cache := {}
 ## Общая громкость акцентов, дБ.
 static var volume_db := -9.0
@@ -41,15 +42,24 @@ static func stream(kind: String) -> AudioStreamWAV:
 
 ## Проигрывает акцент на узле owner (плеер удаляется по окончании).
 static func play(owner: Node, kind: String) -> void:
-	if muted or owner == null or not owner.is_inside_tree():
+	if muted or DisplayServer.get_name() == "headless" or owner == null or not owner.is_inside_tree():
 		return
 	var p := AudioStreamPlayer.new()
 	p.stream = stream(kind)
 	p.volume_db = volume_db
 	p.name = "Sfx_" + kind
+	p.add_to_group(PLAYER_GROUP)
 	owner.add_child(p)
 	p.finished.connect(p.queue_free)
 	p.play()
+
+
+static func stop_all(owner: Node) -> void:
+	for child in owner.get_children():
+		if child is AudioStreamPlayer and child.is_in_group(PLAYER_GROUP):
+			child.stop()
+			child.stream = null
+			child.queue_free()
 
 
 static func _env(i: int, n: int, attack := 0.01, power := 2.0) -> float:

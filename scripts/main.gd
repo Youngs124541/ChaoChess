@@ -250,6 +250,7 @@ func new_round() -> void:
 func _reset_view() -> void:
 	if _tween and _tween.is_valid():
 		_tween.kill()
+	Sfx.stop_all(self)
 	cancel_bot()
 	busy = false
 	pending_promotion.clear()
@@ -1578,6 +1579,7 @@ func _stop_bot_thread() -> void:
 
 func _exit_tree() -> void:
 	_stop_bot_thread()
+	Sfx.stop_all(self)
 
 
 ## Прерывает поиск и ожидающее решение (новый матч, тесты, новый раунд).

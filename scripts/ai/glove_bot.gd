@@ -280,6 +280,8 @@ func _build_candidates() -> void:
 ## чужим королём (отнять поле) и на лучах от чужих дальнобойных фигур к
 ## своему королю (закрыть линию). Полный перебор всех клеток слишком дорог.
 static func barrier_candidates(g: ChaosGame, me: int) -> Array[Vector2i]:
+	if g.legal_moves().is_empty():
+		return g.barrier_squares()
 	var out: Array[Vector2i] = []
 	var them := 1 - me
 	var ek := g.king_square(them)

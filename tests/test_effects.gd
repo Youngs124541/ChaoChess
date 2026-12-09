@@ -54,6 +54,8 @@ func run() -> void:
 	test_barrier_preview_and_status()
 	test_barrier_check_and_mate_after_expiry()
 	test_barrier_stalemate_before_expiry()
+	test_barrier_prevents_stalemate()
+	test_dead_positions_with_chaos_cards()
 	test_rift_blocks_everything()
 	test_rift_lifetime_and_king_safety()
 	test_rift_mate_after_close()
@@ -189,6 +191,41 @@ func test_barrier_stalemate_before_expiry() -> void:
 	check(g.result == ChessGame.Result.STALEMATE, "stalemate while the barrier stands")
 	var o := tgame("7k/5K2/8/8/8/8/P7/8 w - - 0 1", [BAR], [])
 	check(play(o, "a2a3") and o.result == ChessGame.Result.ONGOING, "without the barrier black still has h7")
+
+
+func test_barrier_prevents_stalemate() -> void:
+	var fen := "7k/5Q2/8/8/8/8/8/K7 b - - 0 1"
+	check(tgame(fen).result == ChessGame.Result.STALEMATE, "no card: black is stalemated")
+	var g := tgame(fen, [], [BAR])
+	check(g.result == ChessGame.Result.ONGOING and g.legal_moves().is_empty(),
+		"barrier prevents stalemate even without an ordinary move")
+	check(barrier_move(g, "g7", "h8h7") and g.result == ChessGame.Result.ONGOING,
+		"barrier cuts the queen's attack and opens h7 for the black king")
+	var opponent := tgame(fen, [], [BAR])
+	var decision := bot().choose(opponent)
+	check(decision.get("kind") == GloveBot.Kind.BARRIER and GloveBot.apply_action(decision, opponent),
+		"the gloves find and play a barrier when it is the only way out")
+
+
+func test_dead_positions_with_chaos_cards() -> void:
+	var wall := "4k3/8/8/p1p1p1p1/P1P1P1P1/8/8/4K3 w - - 0 1"
+	check(tgame(wall).result == ChessGame.Result.DEAD_POSITION, "pawn wall stays closed without cards")
+	var pawn := tgame(wall, [SIDE])
+	check(pawn.result == ChessGame.Result.ONGOING, "side step prevents a premature draw in a pawn wall")
+	check(pawn.apply_sidestep(card(pawn, SIDE), at(pawn, "a4"), at(pawn, "b4"))
+		and pawn.result == ChessGame.Result.ONGOING, "a4b4 opens the pawn wall")
+	var fen := "7k/5K2/8/4N3/8/8/8/8 w - - 0 1"
+	check(tgame(fen).result == ChessGame.Result.DEAD_POSITION, "a lone knight is insufficient without terrain")
+	var mate := tgame(fen, [BAR])
+	check(mate.result == ChessGame.Result.ONGOING and barrier_move(mate, "h7", "e5g6")
+		and mate.result == ChessGame.Result.CHECKMATE and mate.winner == W,
+		"barrier removes the retreat square and the lone knight can mate")
+	var exhausted := tgame(fen, [BAR])
+	exhausted.used[W] = ChaosGame.MAX_ACTIVATIONS
+	check(exhausted.load_fen(fen) and exhausted.result == ChessGame.Result.DEAD_POSITION,
+		"a terrain card with no activations left cannot prevent the draw")
+	check(tgame("4k3/8/8/8/8/8/8/4K3 w - - 0 1", [BAR], [RIFT]).result == ChessGame.Result.DEAD_POSITION,
+		"two kings cannot mate even with terrain cards")
 
 
 func test_rift_blocks_everything() -> void:

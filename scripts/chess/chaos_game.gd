@@ -529,14 +529,18 @@ func barrier_square_ok(sq: Vector2i) -> bool:
 	return not _make_effect_preview(sq, false)._legal.is_empty()
 
 
-## Хватит ли места для «Барьера»: преграда лишь убирает ходы через свою
-## клетку, поэтому достаточно найти обычный ход и пустую клетку вне его пути.
+## Сначала ищем место вне пути уже легального хода. При отсутствии
+## такого места преграда всё ещё может открыть ход, прервав линию атаки.
 func _barrier_possible() -> bool:
+	var squares := barrier_squares()
 	for m in _legal:
 		var path := _move_path(m)
-		for i in board.size():
-			if board[i] == EMPTY and Vector2i(i % width, i / width) not in path:
+		for square in squares:
+			if square not in path:
 				return true
+	for square in squares:
+		if barrier_square_ok(square):
+			return true
 	return false
 
 
@@ -881,16 +885,48 @@ func _has_extra_action(color: int) -> bool:
 	return false
 
 
-## Проверяем обход на самой широкой доске, которую позволяют оставшиеся
-## карты. Сжатие убирает пустые клетки и не создаёт новых маршрутов.
+func _terrain_can_enable_mate() -> bool:
+	if super._terrain_can_enable_mate():
+		return true
+	for color in [WHITE, BLACK]:
+		if activations_left(color) <= 0:
+			continue
+		for card in hands[color]:
+			if card.kind == Card.BARRIER or card.kind == Card.RIFT:
+				return true
+	return false
+
+
+## Боковой шаг может открыть крепость изнутри, а расширение даёт обход.
 func _wall_can_be_opened() -> bool:
-	if width >= MAX_WIDTH:
-		return false
+	if _terrain_can_enable_mate():
+		return true
 	var expansions := 0
 	for color in [WHITE, BLACK]:
-		expansions += mini(hand_kinds(color).count(Card.EXPAND), activations_left(color))
-	if expansions == 0:
+		var remaining := activations_left(color)
+		if remaining <= 0:
+			continue
+		var kinds := hand_kinds(color)
+		if kinds.has(Card.SIDE_STEP) and _pawn_wall_has_side_exit(color):
+			return true
+		expansions += mini(kinds.count(Card.EXPAND), remaining)
+	if expansions == 0 or width >= MAX_WIDTH:
 		return false
 	var wider := _clone_light()
 	wider._resize_board(mini(width + 2 * expansions, MAX_WIDTH))
 	return wider._king_can_reach_enemy_pawn(WHITE) or wider._king_can_reach_enemy_pawn(BLACK)
+
+
+## В крепости пешки неподвижны до первого бокового шага. Король на
+## соседней клетке может освободить её одним из будущих ходов.
+func _pawn_wall_has_side_exit(color: int) -> bool:
+	var pawn := PAWN if color == WHITE else -PAWN
+	for i in board.size():
+		if board[i] != pawn:
+			continue
+		var from := Vector2i(i % width, i / width)
+		for dx in [-1, 1]:
+			var dest := from + Vector2i(dx, 0)
+			if in_bounds(dest) and absi(piece_at(dest)) != PAWN:
+				return true
+	return false
