@@ -4,6 +4,9 @@ extends RefCounted
 ## Первая — обычная начальная расстановка со случайной раздачей карт.
 ## Позиции этапа 1 играются с пустыми руками (результаты те же, что раньше);
 ## позиции карт задают руки явно: "hands": [[белые], [чёрные]].
+## Во всех позициях у игроков полный запас предметов (2 «Молотка» и
+## 2 «Пепельницы»), если не задано "stock". Позиции предметов (14, 15)
+## воспроизводимы: "item_seed" фиксирует случайность, "hammer" — набор целей.
 
 const LIST := [
 	{"name": "Начальная расстановка", "fen": ChessGame.START_FEN, "hint": ""},
@@ -33,4 +36,12 @@ const LIST := [
 	{"name": "«Косой шаг» перчатки с шахом", "fen": "4kr2/pp3ppp/8/8/8/8/PP3PPP/3RK3 b - - 0 1",
 		"hands": [[ChaosGame.Card.ROOK_STEP, ChaosGame.Card.EXPAND, ChaosGame.Card.SHRINK], [ChaosGame.Card.ROOK_STEP, ChaosGame.Card.ROOK_STEP, ChaosGame.Card.EXPAND]],
 		"hint": "Ход чёрных: H → «Косой шаг» → ладья f8 → e7 → Enter. Шах e1, карты белых закрыты до ответа"},
+	{"name": "«Молоток» снимает единственную защиту", "fen": "7k/6pp/1n6/8/8/8/8/R5K1 w - - 0 1",
+		"hands": [[ChaosGame.Card.EXPAND, ChaosGame.Card.SHRINK, ChaosGame.Card.ROOK_STEP], [ChaosGame.Card.EXPAND, ChaosGame.Card.ROOK_STEP, ChaosGame.Card.ROOK_STEP]],
+		"item_seed": 14, "hammer": ["b6", "g7", "h7"],
+		"hint": "M (или «Молоток») → конь b6 → ладья a1 → a8 → Enter. Конь скован — мат"},
+	{"name": "«Пепельница» сжигает спасительную карту", "fen": "7k/8/6Q1/8/8/8/8/K7 w - - 0 1",
+		"hands": [[ChaosGame.Card.ROOK_STEP, ChaosGame.Card.SHRINK, ChaosGame.Card.SHRINK], [ChaosGame.Card.EXPAND]],
+		"item_seed": 15,
+		"hint": "P (или «Пепельница») → ферзь g6 → f7 → Enter. У чёрных сгорает единственная карта — пат"},
 ]

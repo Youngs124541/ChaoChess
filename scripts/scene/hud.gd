@@ -10,12 +10,14 @@ signal hand_toggle_requested
 signal card_chosen(card_id: int)
 signal action_confirmed
 signal action_cancelled
+signal item_chosen(kind: int)
 
 const PIECE_NAMES := {1: "пешка", 2: "конь", 3: "слон", 4: "ладья", 5: "ферзь", 6: "король"}
 
 var _turn_label: Label
 var _check_label: Label
 var _last_label: Label
+var _frozen_label: Label
 var _info_label: Label
 var _result_panel: PanelContainer
 var _result_title: Label
@@ -35,6 +37,12 @@ var _confirm_button: Button
 var _cancel_button: Button
 ## Цвет, чья рука сейчас открыта лицом, или -1.
 var open_hand := -1
+## Панели запаса предметов: [белые, чёрные] (внизу по сторонам стола).
+var _item_panels: Array[PanelContainer] = []
+var _item_rows: Array[VBoxContainer] = []
+## Временные узлы эффекта пепла.
+var _burn_nodes: Array[Control] = []
+var _root: Control
 
 
 func _ready() -> void:
@@ -43,6 +51,7 @@ func _ready() -> void:
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(root)
+	_root = root
 
 	var top := PanelContainer.new()
 	top.add_theme_stylebox_override("panel", _box(Color(0.06, 0.05, 0.1, 0.78), Color(0.85, 0.65, 0.3, 0.6)))
@@ -57,6 +66,8 @@ func _ready() -> void:
 	_turn_label = _make_label(col, 30, Color(1, 0.92, 0.75))
 	_check_label = _make_label(col, 26, Color(1, 0.3, 0.25))
 	_last_label = _make_label(col, 18, Color(0.85, 0.8, 0.95))
+	_frozen_label = _make_label(col, 17, Color(0.62, 0.88, 1.0))
+	_frozen_label.name = "Frozen"
 
 	_info_label = Label.new()
 	_info_label.add_theme_font_size_override("font_size", 15)
@@ -116,7 +127,12 @@ func _ready() -> void:
 
 	for color in [ChessGame.WHITE, ChessGame.BLACK]:
 		_build_hand_panel(root, color)
+		_build_item_panel(root, color)
 	_build_action_panel(root)
+	# Подтверждение и выбор превращения — поверх панелей.
+	_action_panel.move_to_front()
+	_promo_panel.move_to_front()
+	_result_panel.move_to_front()
 
 
 func _build_hand_panel(root: Control, color: int) -> void:
@@ -124,6 +140,7 @@ func _build_hand_panel(root: Control, color: int) -> void:
 	p.name = "HandWhite" if color == ChessGame.WHITE else "HandBlack"
 	p.add_theme_stylebox_override("panel", _box(Color(0.06, 0.05, 0.1, 0.72), Color(0.5, 0.42, 0.7, 0.5)))
 	p.custom_minimum_size = Vector2(272, 0)
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if color == ChessGame.WHITE:
 		p.set_anchors_preset(Control.PRESET_TOP_LEFT)
 		p.position = Vector2(10, 128)
@@ -159,6 +176,149 @@ func _build_hand_panel(root: Control, color: int) -> void:
 	_hand_buttons.append(btn)
 
 
+## Запас предметов: нижний угол своей стороны стола, ниже руки карт и
+## левее/правее ближнего края доски, чтобы не перекрывать клетки 10×8.
+func _build_item_panel(root: Control, color: int) -> void:
+	var p := PanelContainer.new()
+	p.name = "ItemsWhite" if color == ChessGame.WHITE else "ItemsBlack"
+	var sb := _box(Color(0.06, 0.05, 0.1, 0.72), Color(0.5, 0.42, 0.7, 0.5))
+	sb.content_margin_left = 8
+	sb.content_margin_right = 8
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 8
+	p.add_theme_stylebox_override("panel", sb)
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	p.custom_minimum_size = Vector2(232, 0)
+	p.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	if color == ChessGame.WHITE:
+		p.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+		p.grow_horizontal = Control.GROW_DIRECTION_END
+		p.position = Vector2(10, -50)
+	else:
+		p.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+		p.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+		p.position = Vector2(-242, -50)
+	root.add_child(p)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 5)
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	p.add_child(col)
+	var title := _make_label(col, 16, Color(1, 0.92, 0.75) if color == ChessGame.WHITE else Color(0.82, 0.7, 1.0))
+	title.text = "Предметы белых" if color == ChessGame.WHITE else "Предметы перчаток"
+	var rows := VBoxContainer.new()
+	rows.name = "Rows"
+	rows.add_theme_constant_override("separation", 5)
+	rows.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(rows)
+	_item_panels.append(p)
+	_item_rows.append(rows)
+
+
+## Перерисовывает публичные запасы обеих сторон. input_ok — можно ли сейчас
+## выбирать предметы; lock — причина, по которой выбор закрыт (режим карты);
+## selected_kind — предмет, выбранный для текущего действия (-1 — нет).
+func update_items(game: ChaosGame, input_ok: bool, lock := "", selected_kind := -1) -> void:
+	for color in [ChessGame.WHITE, ChessGame.BLACK]:
+		var active: bool = game.side_to_move == color and not game.is_over()
+		var box := _item_rows[color]
+		for c in box.get_children():
+			box.remove_child(c)
+			c.queue_free()
+		for kind in ChaosGame.ITEM_KINDS:
+			var n := game.item_count(color, kind)
+			var ok := false
+			var reason := ""
+			var sel: bool = active and selected_kind == kind
+			if active:
+				var st := game.item_status(kind)
+				ok = st.ok and input_ok and lock == ""
+				if sel:
+					reason = "Выбран: сделайте ход или отмените (Esc)"
+				elif not st.ok:
+					reason = ChaosGame.item_block_text(st)
+				elif lock != "":
+					reason = lock
+			var row := ItemFace.make(kind, n, ok, reason, sel)
+			row.pressed.connect(func(k: int): item_chosen.emit(k))
+			box.add_child(row)
+		var sb: StyleBoxFlat = _item_panels[color].get_theme_stylebox("panel")
+		sb.border_color = Color(0.95, 0.75, 0.35, 0.9) if active else Color(0.5, 0.42, 0.7, 0.45)
+
+
+func item_faces(color: int) -> Array[ItemFace]:
+	var out: Array[ItemFace] = []
+	for c in _item_rows[color].get_children():
+		if c is ItemFace and not c.is_queued_for_deletion():
+			out.append(c)
+	return out
+
+
+## Эффект «Пепельницы»: рубашка карты в руке жертвы тлеет и рассыпается пеплом.
+## Вид карты не показывается — только рубашка.
+func play_burn(color: int) -> void:
+	var box := _hand_cards[color]
+	var at := box.global_position + Vector2(0, box.size.y)
+	var back := CardFace.make(-1, -1, false, false, "", true)
+	back.name = "BurningCard"
+	back.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(back)
+	back.global_position = at
+	back.pivot_offset = Vector2(118, 32)
+	_burn_nodes.append(back)
+	var t := back.create_tween()
+	t.tween_property(back, "modulate", Color(1.0, 0.55, 0.25, 1.0), 0.18)
+	t.tween_property(back, "modulate", Color(0.35, 0.33, 0.36, 0.0), 0.75)
+	t.parallel().tween_property(back, "scale", Vector2(0.92, 0.15), 0.75).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	t.tween_callback(_drop_burn_node.bind(back))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7 + color
+	for i in 16:
+		var flake := ColorRect.new()
+		flake.name = "Ash"
+		flake.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		flake.size = Vector2(4, 4) * rng.randf_range(0.7, 1.6)
+		flake.color = Color(0.55, 0.53, 0.56, 0.9) if i % 3 else Color(1.0, 0.5, 0.2, 0.9)
+		_root.add_child(flake)
+		flake.global_position = at + Vector2(rng.randf_range(10, 226), rng.randf_range(10, 54))
+		_burn_nodes.append(flake)
+		var ft := flake.create_tween().set_parallel()
+		var delay := rng.randf_range(0.1, 0.4)
+		ft.tween_property(flake, "position", flake.position + Vector2(rng.randf_range(-25, 25), -rng.randf_range(50, 110)), 1.0).set_delay(delay)
+		ft.tween_property(flake, "modulate:a", 0.0, 1.0).set_delay(delay)
+		ft.chain().tween_callback(_drop_burn_node.bind(flake))
+
+
+func _drop_burn_node(n: Control) -> void:
+	_burn_nodes.erase(n)
+	if is_instance_valid(n):
+		n.queue_free()
+
+
+func burn_effect_active() -> bool:
+	for n in _burn_nodes:
+		if is_instance_valid(n) and n.name == "BurningCard":
+			return true
+	return false
+
+
+## Перезапуск: убрать временные эффекты.
+func clear_effects() -> void:
+	for n in _burn_nodes:
+		if is_instance_valid(n):
+			n.queue_free()
+	_burn_nodes.clear()
+
+
+## Все видимые элементы интерфейса, которые перехватывают клики мыши.
+func blocking_controls() -> Array[Control]:
+	var out: Array[Control] = []
+	for c in _root.find_children("*", "Control", true, false):
+		var ctl := c as Control
+		if ctl.is_visible_in_tree() and ctl.mouse_filter == Control.MOUSE_FILTER_STOP and not ctl.is_queued_for_deletion():
+			out.append(ctl)
+	return out
+
+
 func _build_action_panel(root: Control) -> void:
 	_action_panel = PanelContainer.new()
 	_action_panel.name = "CardAction"
@@ -166,6 +326,7 @@ func _build_action_panel(root: Control) -> void:
 	_action_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	_action_panel.position = Vector2(-330, 132)
 	_action_panel.custom_minimum_size = Vector2(660, 0)
+	_action_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_action_panel)
 	var col := VBoxContainer.new()
 	col.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -294,6 +455,8 @@ func update_status(game: ChessGame, busy: bool) -> void:
 	_check_label.visible = check
 	_last_label.text = describe_last_move(game)
 	_last_label.visible = _last_label.text != ""
+	_frozen_label.text = describe_frozen(game) if not busy and not game.is_over() else ""
+	_frozen_label.visible = _frozen_label.text != ""
 	_result_panel.visible = game.is_over() and not busy
 	if _result_panel.visible:
 		_result_title.text = result_title(game)
@@ -327,6 +490,13 @@ static func describe_move(m: ChessMove) -> String:
 		s += ", бьёт: %s" % PIECE_NAMES[absi(m.captured)]
 	if m.is_promotion():
 		s += ", превращение в: %s" % PIECE_NAMES[m.promotion]
+	if m.has_item():
+		var verb_i := "использовали" if m.piece > 0 else "использовала"
+		if m.item_kind == ChaosGame.Item.HAMMER:
+			var whom: String = PIECE_NAMES.get(absi(m.item_target_piece), "фигура")
+			return "%s %s «Молоток» (скована фигура: %s %s), затем %s" % [who, verb_i, whom, m.item_target_name, s]
+		var victim := "чёрных" if m.piece > 0 else "белых"
+		return "%s %s «Пепельницу»: сгорела карта %s, в руке %d. Затем %s" % [who, verb_i, victim, m.hand_after, s]
 	if not m.has_card():
 		return "%s: %s" % [who, s]
 	var card := "«%s»" % ChaosGame.CARD_NAMES[m.card_kind]
@@ -334,6 +504,16 @@ static func describe_move(m: ChessMove) -> String:
 	if m.card_kind == ChaosGame.Card.ROOK_STEP:
 		return "%s %s %s: %s" % [who, verb, card, s]
 	return "%s %s %s: доска %d×8 → %d×8, затем %s" % [who, verb, card, m.width_before, m.width_after, s]
+
+
+## Действующее ограничение «Молотка» стороны, чья очередь.
+static func describe_frozen(game: ChessGame) -> String:
+	if not game is ChaosGame:
+		return ""
+	var f: Vector2i = (game as ChaosGame).frozen[game.side_to_move]
+	if f == ChessMove.NO_SQUARE:
+		return ""
+	return "Под «Молотком»: %s %s не ходит в этот ход" % [PIECE_NAMES[absi(game.piece_at(f))], game.square_name(f)]
 
 
 static func describe_last_move(game: ChessGame) -> String:

@@ -12,7 +12,8 @@ const TOP_Y := 0.1  # высота поверхности клеток
 ## видимой части клетки за фигурой попадал в клетку, а не в фигуру.
 const PICK_RADIUS := 0.22
 
-enum Mark { NONE, SELECTED, MOVE, CAPTURE, LAST_WHITE, LAST_BLACK, CHECK, PREVIEW_ADD, CANDIDATE, PENDING }
+enum Mark { NONE, SELECTED, MOVE, CAPTURE, LAST_WHITE, LAST_BLACK, CHECK, PREVIEW_ADD, CANDIDATE, PENDING,
+	HAMMER_OFFER, HAMMER_TARGET, FROZEN }
 
 var files := 8
 var ranks := 8
@@ -242,6 +243,11 @@ func _mark_material(kind: int) -> StandardMaterial3D:
 		Mark.PREVIEW_ADD: Color(0.3, 1.0, 0.95, 0.28),
 		Mark.CANDIDATE: Color(1.0, 0.8, 0.3, 0.35),
 		Mark.PENDING: Color(0.3, 1.0, 0.95, 0.7),
+		# «Молоток»: возможные цели — оранжевые, выбранная — алая,
+		# действующее ограничение — ледяное (плюс кольца льда на фигуре).
+		Mark.HAMMER_OFFER: Color(1.0, 0.5, 0.1, 0.5),
+		Mark.HAMMER_TARGET: Color(1.0, 0.15, 0.35, 0.75),
+		Mark.FROZEN: Color(0.62, 0.85, 1.0, 0.6),
 	}.get(kind, Color.WHITE)
 	_mark_mats[kind] = m
 	return m
@@ -291,6 +297,63 @@ func sync_from(game: ChessGame) -> void:
 				node.position = square_to_world(Vector2i(x, y))
 				_pieces_root.add_child(node)
 				pieces[Vector2i(x, y)] = node
+
+
+## Ледяные кольца на фигурах под «Молотком». squares — клетки текущей доски.
+func set_frozen_squares(squares: Array) -> void:
+	for s in pieces:
+		var node: Node3D = pieces[s]
+		if not is_instance_valid(node):
+			continue
+		var old := node.get_node_or_null("Frost")
+		if old != null and s not in squares:
+			node.remove_child(old)
+			old.queue_free()
+		elif old == null and s in squares:
+			node.add_child(_make_frost(absi(node.get_meta("piece"))))
+
+
+func frozen_marker_count() -> int:
+	var n := 0
+	for s in pieces:
+		if is_instance_valid(pieces[s]) and pieces[s].get_node_or_null("Frost") != null:
+			n += 1
+	return n
+
+
+func _make_frost(piece_type: int) -> Node3D:
+	var root := Node3D.new()
+	root.name = "Frost"
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.7, 0.9, 1.0, 0.75)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.emission_enabled = true
+	mat.emission = Color(0.45, 0.8, 1.0)
+	mat.emission_energy_multiplier = 0.9
+	mat.roughness = 0.1
+	var h := PieceFactory.height_of(piece_type)
+	for i in 2:
+		var ring := MeshInstance3D.new()
+		var tm := TorusMesh.new()
+		tm.inner_radius = 0.3 - i * 0.08
+		tm.outer_radius = 0.38 - i * 0.08
+		ring.mesh = tm
+		ring.material_override = mat
+		ring.position = Vector3(0, 0.08 + i * h * 0.45, 0)
+		ring.rotation.z = 0.12 * (1 - 2 * i)
+		root.add_child(ring)
+	# Кристаллы льда вокруг основания.
+	var cm := PrismMesh.new()
+	cm.size = Vector3(0.09, 0.22, 0.09)
+	for k in 5:
+		var a := k * TAU / 5.0
+		var shard := MeshInstance3D.new()
+		shard.mesh = cm
+		shard.material_override = mat
+		shard.position = Vector3(cos(a) * 0.36, 0.14, sin(a) * 0.36)
+		shard.rotation = Vector3(sin(a) * 0.4, a, cos(a) * 0.4)
+		root.add_child(shard)
+	return root
 
 
 func piece_node(s: Vector2i) -> Node3D:

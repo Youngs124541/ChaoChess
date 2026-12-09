@@ -33,6 +33,19 @@ var card_kind := -1
 var card_id := -1
 var width_before := 8
 var width_after := 8
+## Предмет-помощник этого действия (ChaosGame.Item), -1 — без предмета.
+var item_kind := -1
+## «Молоток»: отмеченная фигура (координаты доски хода) и её устойчивое имя.
+var item_target: Vector2i = NO_SQUARE
+var item_target_name := ""
+## Фигура-цель со знаком (для описания хода).
+var item_target_piece := 0
+## «Пепельница»: размер руки соперника после сжигания. Вид карты не хранится.
+var hand_after := -1
+
+
+func has_item() -> bool:
+	return item_kind >= 0
 
 
 func has_card() -> bool:

@@ -8,8 +8,12 @@ extends Node3D
 ## просмотра доска строится по копии партии ChaosGame.preview_resize(), игрок
 ## выбирает ход и подтверждает его — только тогда карта и ход применяются к
 ## партии одной записью. Отмена просто отбрасывает копию.
+##
+## Предметы (этап 3): режим ITEM. «Молоток» — сначала цель из зафиксированного
+## набора, затем обычный ход; «Пепельница» — только обычный ход. Предмет,
+## эффект и ход применяются одной операцией ChaosGame.apply_item().
 
-enum Mode { NORMAL, RESIZE_PREVIEW, ROOK_STEP }
+enum Mode { NORMAL, RESIZE_PREVIEW, ROOK_STEP, ITEM }
 
 signal move_animation_finished
 
@@ -21,6 +25,9 @@ signal move_animation_finished
 @export var white_move_time := 0.4
 ## Сколько перчатка держит показанную карту чёрных.
 @export var card_show_time := 0.55
+## Сколько показывается предмет и длится удар «Молотка».
+@export var item_show_time := 0.45
+@export var hammer_strike_time := 0.16
 @export var camera_position := Vector3(0, 10.0, 8.4)
 @export var camera_target := Vector3(0, 0, -1.0)
 
@@ -44,6 +51,19 @@ var hand_open := false
 var card_prop: CardProp = null
 ## Явные руки из командной строки (--hands=ESR/RRE), иначе пусто.
 var forced_hands: Array = []
+## Предмет текущего действия (ChaosGame.Item) в режиме ITEM, иначе -1.
+var item_kind := -1
+## Набор целей «Молотка» на этот ход и выбранная цель.
+var hammer_offer: Array[Vector2i] = []
+var hammer_target := ChessMove.NO_SQUARE
+## Предмет в руке перчатки / над доской во время анимации.
+var item_prop: ItemProp = null
+## Молоток, зависший над выбранной целью до подтверждения.
+var aim_prop: ItemProp = null
+## Явный seed предметов (--item-seed=N или тестовая позиция), -1 — случайно.
+var item_seed := -1
+## Явный набор «Молотка» на первый ход (--hammer=b6,g7,h7), иначе пусто.
+var forced_hammer: Array = []
 var selected := ChessMove.NO_SQUARE
 var targets := {}  # Vector2i -> Array[ChessMove]
 var busy := false
@@ -75,6 +95,7 @@ func _ready() -> void:
 	hud.card_chosen.connect(choose_card)
 	hud.action_confirmed.connect(confirm_card_action)
 	hud.action_cancelled.connect(cancel_card_mode)
+	hud.item_chosen.connect(choose_item)
 	_deal_rng.randomize()
 	_parse_args()
 	new_round()
@@ -106,15 +127,26 @@ func new_round() -> void:
 	pending_promotion.clear()
 	hud.show_promotion(false)
 	_remove_card_prop()
+	_remove_item_props()
+	hud.clear_effects()
 	mode = Mode.NORMAL
 	card_id = -1
 	preview = null
 	pending = null
+	_reset_item_choice()
 	hand_open = false
 	hud.hide_action()
 	var entry: Dictionary = TestPositions.LIST[position_index]
 	var hands := _round_hands(entry)
-	game.setup(entry.fen, hands[0], hands[1])
+	game.setup(entry.fen, hands[0], hands[1], entry.get("stock", ChaosGame.full_stock()))
+	var seed: int = item_seed if item_seed >= 0 else int(entry.get("item_seed", -1))
+	if seed >= 0:
+		game.seed_items(seed)
+	else:
+		game.item_rng.randomize()
+	var offer: Array = forced_hammer if not forced_hammer.is_empty() else entry.get("hammer", [])
+	if not offer.is_empty():
+		game.set_hammer_candidates(offer)
 	board.build_for(game)
 	for g in [glove_left, glove_right]:
 		g.idle = true
@@ -127,7 +159,7 @@ func new_round() -> void:
 	_clear_selection()
 	_refresh()
 	if position_index == 0:
-		hud.set_info("ЛКМ — фигура и клетка   H — мои карты   Enter — подтвердить карту   ПКМ / Esc — отмена   R — новый раунд   F2 — тестовые позиции")
+		hud.set_info("ЛКМ — фигура и клетка   H — мои карты   M — Молоток   P — Пепельница   Enter — подтвердить   ПКМ / Esc — отмена   R — новый раунд   F2 — тесты")
 	else:
 		hud.set_info("Тестовая позиция %d/%d: %s. %s   (F2 — следующая, F1 — обычная партия, R — заново)" % [
 			position_index, TestPositions.LIST.size() - 1, entry.name, entry.hint])
@@ -161,6 +193,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_F2: load_test_position(position_index + 1)
 			KEY_H, KEY_TAB: toggle_hand()
 			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE: confirm_card_action()
+			KEY_M: choose_item(ChaosGame.Item.HAMMER)
+			KEY_P: choose_item(ChaosGame.Item.ASHTRAY)
 			KEY_1, KEY_2, KEY_3:
 				var i: int = event.keycode - KEY_1
 				var h := game.hand(game.side_to_move)
@@ -215,6 +249,21 @@ func _click_in_card_mode(s: Vector2i) -> void:
 	if pending != null and s == pending.to:
 		confirm_card_action()
 		return
+	if mode == Mode.ITEM and item_kind == ChaosGame.Item.HAMMER:
+		# Сначала цель из набора; другая цель из набора меняет выбор,
+		# если по этой клетке нельзя сходить выбранной фигурой.
+		if s in hammer_offer and not targets.has(s):
+			hammer_target = s
+			pending = null
+			_clear_selection()
+			_place_aim_prop()
+			_refresh_marks()
+			_update_action()
+			return
+		if hammer_target == ChessMove.NO_SQUARE:
+			_refresh_marks()
+			_update_action()
+			return
 	if s != ChessMove.NO_SQUARE and targets.has(s):
 		var moves: Array = targets[s]
 		if moves.size() > 1:
@@ -345,6 +394,7 @@ func cancel_card_mode() -> void:
 	card_id = -1
 	preview = null
 	pending = null
+	_reset_item_choice()
 	pending_promotion.clear()
 	hud.show_promotion(false)
 	_clear_selection()
@@ -354,10 +404,13 @@ func cancel_card_mode() -> void:
 	_refresh()
 
 
-## Подтверждение: карта и ход применяются вместе. Повторный вызов ничего не делает.
+## Подтверждение: карта (или предмет) и ход применяются вместе.
+## Повторный вызов ничего не делает.
 func confirm_card_action() -> bool:
 	if busy or mode == Mode.NORMAL or pending == null or game.is_over() or hud.is_promotion_open():
 		return false
+	if mode == Mode.ITEM:
+		return _confirm_item()
 	var ok := false
 	if mode == Mode.RESIZE_PREVIEW:
 		ok = game.apply_resize_card(card_id, pending.from, pending.to, pending.promotion)
@@ -375,6 +428,72 @@ func confirm_card_action() -> bool:
 		board.sync_from(game)
 	_start_move_animation(game.history[-1])
 	return true
+
+
+# --- Предметы-помощники -------------------------------------------------------------
+
+## Выбор предмета: открывает предварительный выбор цели и хода. Партия
+## не меняется до подтверждения.
+func choose_item(kind: int) -> bool:
+	if not can_accept_input() or mode != Mode.NORMAL:
+		return false
+	if kind not in ChaosGame.ITEM_KINDS or not game.item_status(kind).ok:
+		return false
+	_clear_selection()
+	pending = null
+	hand_open = false
+	mode = Mode.ITEM
+	item_kind = kind
+	hammer_target = ChessMove.NO_SQUARE
+	hammer_offer = game.hammer_candidates() if kind == ChaosGame.Item.HAMMER else ([] as Array[Vector2i])
+	_refresh()
+	return true
+
+
+func _reset_item_choice() -> void:
+	item_kind = -1
+	hammer_offer = []
+	hammer_target = ChessMove.NO_SQUARE
+	_remove_aim_prop()
+
+
+func _confirm_item() -> bool:
+	if item_kind == ChaosGame.Item.HAMMER and hammer_target == ChessMove.NO_SQUARE:
+		return false
+	if not game.apply_item(item_kind, hammer_target, pending.from, pending.to, pending.promotion):
+		return false
+	mode = Mode.NORMAL
+	pending = null
+	_reset_item_choice()
+	_start_move_animation(game.history[-1])
+	return true
+
+
+func _place_aim_prop() -> void:
+	_remove_aim_prop()
+	if hammer_target == ChessMove.NO_SQUARE:
+		return
+	aim_prop = ItemProp.make(ChaosGame.Item.HAMMER)
+	aim_prop.name = "AimHammer"
+	add_child(aim_prop)
+	var node := board.piece_node(hammer_target)
+	var h := PieceFactory.height_of(absi(node.get_meta("piece"))) if node else 0.5
+	aim_prop.position = board.square_to_world(hammer_target) + Vector3(0.35, h + 0.15, 0.25)
+	aim_prop.rotation = Vector3(-0.5, 0.0, 0.7)
+	aim_prop.scale = Vector3.ONE * 0.55
+
+
+func _remove_aim_prop() -> void:
+	if aim_prop != null and is_instance_valid(aim_prop):
+		aim_prop.queue_free()
+	aim_prop = null
+
+
+func _remove_item_props() -> void:
+	if item_prop != null and is_instance_valid(item_prop):
+		item_prop.queue_free()
+	item_prop = null
+	_remove_aim_prop()
 
 
 ## Применяет легальный ход и запускает анимацию. Ввод заблокирован до конца.
@@ -398,6 +517,7 @@ func _start_move_animation(m: ChessMove) -> void:
 	board.set_mark(m.from, BoardView.Mark.LAST_BLACK if m.piece < 0 else BoardView.Mark.LAST_WHITE)
 	hud.update_status(game, busy)
 	_refresh_hands()
+	board.set_frozen_squares([])
 	if m.piece < 0:
 		_animate_glove_move(m)
 	else:
@@ -419,6 +539,8 @@ static func _arc(a: Vector3, b: Vector3, k: float, lift: float) -> Vector3:
 
 func _animate_white_move(m: ChessMove) -> void:
 	var t := _new_tween()
+	if m.has_item():
+		_add_item_effect(t, null, m)
 	_add_slide(t, m.from, m.to, white_move_time, 0.5)
 	if m.is_castle():
 		_add_slide(t, m.rook_from, m.rook_to, white_move_time, 0.3, true)
@@ -486,6 +608,8 @@ func _animate_glove_move(m: ChessMove) -> void:
 	var t := _new_tween()
 	if m.has_card():
 		_add_card_show(t, glove, m.card_kind)
+	if m.has_item():
+		_add_item_effect(t, glove, m)
 	_add_glove_carry(t, glove, m.from, m.to, m)
 	if m.is_castle():
 		_add_glove_carry(t, glove, m.rook_from, m.rook_to, null)
@@ -507,6 +631,88 @@ func _add_card_show(t: Tween, glove: Glove, kind: int) -> void:
 	t.tween_callback(_spawn_card_prop.bind(kind, show_pos))
 	t.tween_interval(card_show_time)
 	t.tween_callback(_remove_card_prop)
+
+
+## Предмет в действии. glove == null — ход белых: предмет появляется над
+## доской сам. Иначе перчатка поднимает его, показывает и применяет.
+## «Молоток» бьёт по цели (на ней появляются ледяные кольца),
+## «Пепельница» — рубашка карты в руке соперника рассыпается пеплом.
+func _add_item_effect(t: Tween, glove: Glove, m: ChessMove) -> void:
+	var hammer := m.item_kind == ChaosGame.Item.HAMMER
+	var victim := 1 - ChessGame.color_of(m.piece)
+	var target := game.remap_square(m.item_target, m.board_width) if hammer else ChessMove.NO_SQUARE
+	if glove != null:
+		var side := -1.0 if glove == glove_left else 1.0
+		var show_pos := Vector3(side * 2.4, 2.5, -1.2)
+		t.tween_property(glove, "position", show_pos, glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		t.parallel().tween_property(glove, "rotation", Vector3(0.45, 0, 0), glove_fly_time)
+		t.tween_callback(_spawn_item_prop.bind(m.item_kind, glove))
+		t.tween_interval(item_show_time)
+	else:
+		var at := Vector3(0, 2.6, 2.2) if not hammer else Vector3.ZERO
+		t.tween_callback(_spawn_item_prop.bind(m.item_kind, null, at))
+		t.tween_interval(item_show_time * 0.6)
+	if hammer:
+		var node := board.piece_node(target)
+		var h := PieceFactory.height_of(absi(node.get_meta("piece"))) if node else 0.5
+		var above := board.square_to_world(target) + Vector3(0, h + 0.25, 0.35)
+		if glove != null:
+			t.tween_property(glove, "position", above + Vector3(0, 0.7, 0.4), glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+			t.parallel().tween_property(glove, "rotation", Vector3(0.3, 0, 0), glove_fly_time)
+		else:
+			t.tween_callback(func():
+				if item_prop:
+					item_prop.position = above + Vector3(0, 0.2, 0.3)
+					item_prop.rotation = Vector3(-1.1, 0, 0))
+		# Замах и удар.
+		t.tween_method(_swing_item.bind(glove), 0.0, 1.0, hammer_strike_time).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
+		t.tween_callback(_on_hammer_hit.bind(target))
+		t.tween_method(_swing_item.bind(glove), 1.0, 0.3, hammer_strike_time)
+		t.tween_interval(0.12)
+	else:
+		t.tween_callback(hud.play_burn.bind(victim))
+		t.tween_interval(0.5)
+	t.tween_callback(_drop_item_prop)
+
+
+func _spawn_item_prop(kind: int, glove: Glove, at := Vector3.ZERO) -> void:
+	_drop_item_prop()
+	item_prop = ItemProp.make(kind)
+	if glove != null:
+		glove.add_child(item_prop)
+		# Предмет в хвате перчатки, рукоятью вниз.
+		item_prop.position = Vector3(0, -0.35, 0.15)
+		item_prop.rotation = Vector3(-0.3, 0, 0)
+		item_prop.scale = Vector3.ONE * 0.9
+	else:
+		add_child(item_prop)
+		item_prop.position = at
+		item_prop.scale = Vector3.ONE * 0.3
+		item_prop.create_tween().tween_property(item_prop, "scale", Vector3.ONE, 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+
+## k = 0 — замах, 1 — удар: поворот молотка (или перчатки с ним) вниз.
+func _swing_item(k: float, glove: Glove) -> void:
+	if glove != null:
+		glove.rotation.x = lerpf(-0.2, 1.1, k)
+	elif item_prop != null and is_instance_valid(item_prop):
+		item_prop.rotation.x = lerpf(-1.1, 0.5, k)
+
+
+func _on_hammer_hit(target: Vector2i) -> void:
+	var node := board.piece_node(target)
+	if node == null or not node.visible:
+		return
+	board.set_frozen_squares([target])
+	var t := node.create_tween()
+	t.tween_property(node, "scale", Vector3(1.15, 0.8, 1.15), 0.06)
+	t.tween_property(node, "scale", Vector3.ONE, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+
+func _drop_item_prop() -> void:
+	if item_prop != null and is_instance_valid(item_prop):
+		item_prop.queue_free()
+	item_prop = null
 
 
 func _spawn_card_prop(kind: int, at: Vector3) -> void:
@@ -575,11 +781,24 @@ func _refresh() -> void:
 
 func _refresh_hands() -> void:
 	hud.update_hands(game, game.side_to_move if hand_open else -1, can_accept_input() and mode == Mode.NORMAL)
+	_refresh_items()
+
+
+func _refresh_items() -> void:
+	var lock := ""
+	if mode == Mode.RESIZE_PREVIEW or mode == Mode.ROOK_STEP:
+		lock = "Выбрана карта: предмет с ней не совмещается"
+	elif mode == Mode.ITEM:
+		lock = "Уже выбран другой предмет"
+	hud.update_items(game, can_accept_input(), lock, item_kind if mode == Mode.ITEM else -1)
 
 
 func _update_action() -> void:
 	if mode == Mode.NORMAL or busy:
 		hud.hide_action()
+		return
+	if mode == Mode.ITEM:
+		hud.show_action(_item_action_text(), pending != null and (item_kind != ChaosGame.Item.HAMMER or hammer_target != ChessMove.NO_SQUARE))
 		return
 	var kind := game.card_kind(game.side_to_move, card_id)
 	var title := "«%s»" % ChaosGame.CARD_NAMES.get(kind, "?")
@@ -594,6 +813,25 @@ func _update_action() -> void:
 	if pending != null:
 		text = "%s: %s → %s. Подтвердите или отмените." % [title, g.square_name(pending.from), g.square_name(pending.to)]
 	hud.show_action(text, pending != null)
+
+
+func _item_action_text() -> String:
+	var title := "«%s»" % ChaosGame.ITEM_NAMES[item_kind]
+	var move := ""
+	if pending != null:
+		move = "затем %s %s → %s. Подтвердите (Enter) или отмените (Esc)." % [Hud.PIECE_NAMES[absi(pending.piece)],
+			game.square_name(pending.from), game.square_name(pending.to)]
+	if item_kind == ChaosGame.Item.ASHTRAY:
+		var n: int = game.hand(1 - game.side_to_move).size()
+		if pending == null:
+			return "%s: сгорит одна случайная карта соперника (в руке %d). Выберите обычный ход." % [title, n]
+		return "%s: сгорит случайная карта соперника, %s" % [title, move]
+	if hammer_target == ChessMove.NO_SQUARE:
+		return "%s: выберите одну из %d оранжевых вражеских фигур. Она не сможет ходить в следующий ход соперника." % [title, hammer_offer.size()]
+	var who: String = Hud.PIECE_NAMES[absi(game.piece_at(hammer_target))]
+	if pending == null:
+		return "%s → %s %s. Теперь сделайте обычный ход своей фигурой." % [title, who, game.square_name(hammer_target)]
+	return "%s → %s %s, %s" % [title, who, game.square_name(hammer_target), move]
 
 
 func _refresh_marks() -> void:
@@ -613,6 +851,16 @@ func _refresh_marks() -> void:
 	if mode == Mode.ROOK_STEP:
 		for m in game.rook_step_moves():
 			board.set_mark(m.from, BoardView.Mark.CANDIDATE)
+	# Действующее ограничение «Молотка» (на доске просмотра — по той же фигуре).
+	var frozen_now: Array = []
+	for f in g.frozen:
+		if f != ChessMove.NO_SQUARE:
+			frozen_now.append(f)
+			board.set_mark(f, BoardView.Mark.FROZEN)
+	board.set_frozen_squares(frozen_now)
+	if mode == Mode.ITEM and item_kind == ChaosGame.Item.HAMMER:
+		for s in hammer_offer:
+			board.set_mark(s, BoardView.Mark.HAMMER_TARGET if s == hammer_target else BoardView.Mark.HAMMER_OFFER)
 	if selected != ChessMove.NO_SQUARE:
 		board.set_mark(selected, BoardView.Mark.SELECTED)
 		for s in targets:
@@ -638,6 +886,10 @@ func _parse_args() -> void:
 			_deal_rng.seed = arg.get_slice("=", 1).to_int()
 		elif arg.begins_with("--hands="):
 			forced_hands = parse_hands(arg.get_slice("=", 1))
+		elif arg.begins_with("--item-seed="):
+			item_seed = arg.get_slice("=", 1).to_int()
+		elif arg.begins_with("--hammer="):
+			forced_hammer = Array(arg.get_slice("=", 1).split(",", false))
 	if _shot_path != "" and _shot_ms < 0:
 		_shot_after_play = true
 		_shot_ms = 1500
@@ -668,6 +920,10 @@ func _play_next_scripted() -> void:
 		_play_next_scripted.call_deferred()
 		return
 	var parts := u.split(":")
+	var item_letter := parts[1] if parts.size() >= 2 and parts[0] == "preview" else parts[0]
+	if parts.size() >= 2 and item_letter in ["M", "A"]:
+		_play_scripted_item(parts)
+		return
 	if parts.size() >= 2:
 		var only_preview := parts[0] == "preview"
 		var letter := parts[1] if only_preview else parts[0]
@@ -701,6 +957,35 @@ func _play_next_scripted() -> void:
 		push_error("Scripted move is illegal: " + u)
 		return
 	execute_move(m)
+
+
+## "M:b6:a1a8" — «Молоток» на b6, затем ход; "A:g6f7" — «Пепельница» и ход.
+## С префиксом preview: действие выбирается, но не подтверждается
+## ("preview:M", "preview:M:b6", "preview:M:b6:a1a8", "preview:A:g6f7").
+## Цель "*" — первая фигура из набора «Молотка».
+func _play_scripted_item(parts: PackedStringArray) -> void:
+	var only_preview := parts[0] == "preview"
+	var rest := parts.slice(2 if only_preview else 1)
+	var kind := ChaosGame.Item.HAMMER if (parts[1] if only_preview else parts[0]) == "M" else ChaosGame.Item.ASHTRAY
+	if not choose_item(kind):
+		push_error("Scripted item is unavailable: " + ":".join(parts))
+		return
+	var mv := ""
+	if kind == ChaosGame.Item.HAMMER and rest.size() >= 1:
+		# "*" — первая цель зафиксированного набора.
+		click_square(hammer_offer[0] if rest[0] == "*" and not hammer_offer.is_empty() else game.square_from_name(rest[0]))
+		mv = rest[1] if rest.size() >= 2 else ""
+	elif kind == ChaosGame.Item.ASHTRAY and rest.size() >= 1:
+		mv = rest[0]
+	if mv != "":
+		click_square(game.square_from_name(mv.substr(0, 2)))
+		click_square(game.square_from_name(mv.substr(2, 2)))
+		if mv.length() == 5:
+			_on_promotion_chosen("pnbrqk".find(mv[4].to_lower()) + 1)
+	if only_preview:
+		_play_next_scripted.call_deferred()
+	elif not confirm_card_action():
+		push_error("Scripted item move is illegal: " + ":".join(parts))
 
 
 func _hand_card_of_kind(kind: int) -> int:

@@ -496,6 +496,12 @@ func _has_locked_pawn_position() -> bool:
 		and not _wall_can_be_opened()
 
 
+## Ограничение ходов подклассом (фигура под «Молотком»). Атаки фигуры
+## при этом не меняются: _attacked() смотрит только на доску.
+func _move_allowed(_m: ChessMove) -> bool:
+	return true
+
+
 ## Есть ли у стороны полное действие помимо обычного хода (карты в подклассе).
 ## Пока оно есть, отсутствие обычных ходов не пат.
 func _has_extra_action(_color: int) -> bool:
@@ -570,6 +576,8 @@ func _generate_legal() -> Array[ChessMove]:
 	var out: Array[ChessMove] = []
 	var us := side_to_move
 	for m in _generate_pseudo(us):
+		if not _move_allowed(m):
+			continue
 		var b := board.duplicate()
 		b[m.from.y * width + m.from.x] = EMPTY
 		if m.flag == ChessMove.Flag.EN_PASSANT:
