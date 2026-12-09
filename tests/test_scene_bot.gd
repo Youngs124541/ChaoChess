@@ -60,6 +60,9 @@ func test_solo_start() -> void:
 	check(main.hud.player_color == W and not main.board.view_from_black, "round 1: player white, near side")
 	check(not main.is_bot_turn() and not main.is_board_locked(), "white to move: the player's turn")
 	check(main.hud._info_label.text.contains("Против перчаток"), "mode shown in the info line")
+	check(main.hud._info_label.text.contains("F2") and
+		main.hud._info_label.get_global_rect().end.x <= main.get_viewport().get_visible_rect().end.x,
+		"solo mode controls fit on screen, including the F2 shortcut")
 
 
 func test_gloves_answer_black() -> void:

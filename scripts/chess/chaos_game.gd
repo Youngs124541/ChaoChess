@@ -51,6 +51,7 @@ const ITEM_TEXT := {
 
 const HAND_SIZE := 3
 const MAX_ACTIVATIONS := 2
+const PRIVATE_HAND_SEPARATOR := "#"
 
 const CARD_NAMES := {
 	Card.EXPAND: "Расширение",
@@ -69,7 +70,7 @@ var hands := [[], []]
 var used := [0, 0]
 ## Копия для предварительного просмотра: позиции не учитываются, результата нет.
 var is_preview := false
-
+var _public_repetition_keys := false
 var _next_card_id := 1
 
 ## Запас предметов: [белые, чёрные], каждый — [молотков, пепельниц].
@@ -544,11 +545,25 @@ func is_frozen(sq: Vector2i) -> bool:
 
 # --- Переопределения ChessGame ------------------------------------------------------------
 
-## Руки входят в позицию как мультимножество видов: порядок и id карт не важны.
-## Запас предметов и действующая отметка «Молотка» тоже входят в позицию.
+## Виды карт хранятся отдельно в конце ключа. В течение раунда карта может
+## лишь исчезнуть из руки, поэтому при равном размере руки состав тот же.
 func _key_extra() -> String:
-	return "|%s/%s|%d/%d|%s/%s|%s/%s" % [str(hand_kinds(WHITE)), str(hand_kinds(BLACK)), used[WHITE], used[BLACK],
+	var public_key := "|%d/%d|%d/%d|%s/%s|%s/%s" % [hands[WHITE].size(), hands[BLACK].size(), used[WHITE], used[BLACK],
 		str(items[WHITE]), str(items[BLACK]), square_name(frozen[WHITE]), square_name(frozen[BLACK])]
+	if _public_repetition_keys:
+		return public_key
+	return public_key + PRIVATE_HAND_SEPARATOR + ("%s/%s" % [str(hand_kinds(WHITE)), str(hand_kinds(BLACK))])
+
+
+## Вызывается на копии для поиска. Счётчики остаются доступны без видов
+## карт игрока, а новые позиции копии записываются с тем же форматом ключа.
+func use_public_repetition_keys() -> void:
+	var public_counts := {}
+	for key: String in position_counts:
+		var public_key := key.get_slice(PRIVATE_HAND_SEPARATOR, 0)
+		public_counts[public_key] = public_counts.get(public_key, 0) + position_counts[key]
+	position_counts = public_counts
+	_public_repetition_keys = true
 
 
 func _copy_extra(g: ChessGame) -> void:
@@ -556,6 +571,7 @@ func _copy_extra(g: ChessGame) -> void:
 	c.hands = [hands[0].duplicate(true), hands[1].duplicate(true)]
 	c.used = used.duplicate()
 	c.is_preview = is_preview
+	c._public_repetition_keys = _public_repetition_keys
 	c._next_card_id = _next_card_id
 	c.items = [items[0].duplicate(), items[1].duplicate()]
 	c.frozen = frozen.duplicate()

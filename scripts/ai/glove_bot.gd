@@ -16,8 +16,8 @@ extends RefCounted
 ##
 ## Что видит бот: доску, свою руку, число карт соперника, его оставшиеся
 ## активации и публичные запасы. Все расчёты идут на «публичной копии»
-## (public_view): виды карт соперника заменены одинаковой заглушкой, учёт
-## повторений очищен (его ключи содержат виды карт). Поэтому решение не
+## (public_view): виды карт соперника заменены одинаковой заглушкой, ключи
+## повторений содержат только размеры рук и публичное состояние. Решение не
 ## зависит от скрытой руки игрока.
 ##
 ## Случайность партии не трогается: копия получает свои генераторы. Исход
@@ -116,7 +116,7 @@ static func public_view(game: ChaosGame, me: int) -> ChaosGame:
 	for card in game.hands[them]:
 		masked.append({"id": card.id, "kind": HIDDEN_KIND})
 	c.hands[them] = masked
-	c.position_counts = {}
+	c.use_public_repetition_keys()
 	# Свои объекты ходов: правила дописывают в ход карту, предмет и имена
 	# клеток, и проигрыш вариантов не должен трогать ходы настоящей партии.
 	c._legal = c._generate_legal()
@@ -263,13 +263,9 @@ func _simulate(a: Dictionary) -> ChaosGame:
 			else:
 				# Исход «Пепельницы» не подбирается: обычный ход, минус одна
 				# заглушка из руки соперника, минус копия предмета.
+				c.hands[1 - _me].pop_back()
+				c.items[_me][ChaosGame.Item.ASHTRAY] -= 1
 				ok = c.apply_move(c.find_move(a.from, a.to, a.promotion))
-				if ok:
-					var them := 1 - _me
-					if not c.hands[them].is_empty():
-						c.hands[them].pop_back()
-					c.items[_me][ChaosGame.Item.ASHTRAY] -= 1
-					c._evaluate_result()
 	return c if ok else null
 
 

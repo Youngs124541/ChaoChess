@@ -31,6 +31,7 @@ func run() -> void:
 	test_ashtray_last_card_once()
 	test_search_keeps_game_rng()
 	test_hidden_hand_invariance()
+	test_threefold_repetition()
 	test_stale_decisions()
 	test_keep_choice()
 	test_solo_match_flow()
@@ -187,6 +188,26 @@ func test_hidden_hand_invariance() -> void:
 		var a := bot(5).choose(g)
 		keys[uci(g, a) + str(a.kind)] = true
 	check(keys.size() == 1, "black gloves: same decision for any white hand")
+
+
+func test_threefold_repetition() -> void:
+	var actions := []
+	for hidden_kind in [E, R]:
+		var g := ChaosGame.new()
+		g.setup("7k/8/8/4Q3/8/8/8/4K3 b - - 0 1", [], [hidden_kind])
+		var repeated := g.position_key()
+		check(play(g, "h8h7 e5e2 h7h8 e2e5 h8h7 e5e2 h7h8"),
+			"legal queen and king moves build the repetition history")
+		var public_game := GloveBot.public_view(g, W)
+		check(g.position_counts.get(repeated, 0) == 2 and not public_game.position_counts.has(repeated),
+			"the live history retains its private key but the bot cannot see it")
+		check(play(public_game, "e2e5") and public_game.result == ChessGame.Result.THREEFOLD_REPETITION,
+			"the bot can detect a third repetition from public history alone")
+		var decision := bot(9).choose(g)
+		actions.append(uci(g, decision))
+		check(GloveBot.apply_action(decision, g) and not g.is_over(),
+			"the bot avoids an immediate draw with a queen advantage")
+	check(actions[0] == actions[1], "repetition-aware decisions do not depend on hidden card kinds")
 
 
 func test_stale_decisions() -> void:
