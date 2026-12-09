@@ -13,6 +13,7 @@ func _initialize() -> void:
 		suites.append(load("res://tests/test_scene_match.gd").new())
 		suites.append(load("res://tests/test_scene_bot.gd").new())
 		suites.append(load("res://tests/test_scene_effects.gd").new())
+		suites.append(load("res://tests/test_scene_item_models.gd").new())
 	var failed := 0
 	var passed := 0
 	for s in suites:

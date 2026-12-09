@@ -3,3 +3,4 @@
 /.claude/settings.local.json
 /screenshots/tmp/
 !/assets/card_portraits/*.png.import
+/art/items/*/textures/

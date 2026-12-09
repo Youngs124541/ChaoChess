@@ -314,6 +314,26 @@ godot --path . -- --mode=solo --start-fen="r3k2r/ppp2ppp/2n5/3pp3/3PP3/2N5/PPP2P
 godot --path . -- --item-seed=5 --play="e2e4 M:*:e7e5" --shot-ms=1250 --screenshot=hammer.png
 ```
 
+### Детальные модели предметов
+
+«Молоток», «Пепельница» и «Наручники» — модели из Blender (исходники
+`art/items/*/*.blend`, экспорт `assets/items/*.glb`, сцены
+`scenes/items/*.tscn`). Перчатка держит предмет за точку хвата; молоток
+бьёт гранью бойка по верху фигуры (искры, вспышка), карта сгорает прямо в
+чаше пепельницы (на её дне тлеет пепел), дужки наручников защёлкиваются на
+запястьях перчаток. На подносе у каждой копии предмета своё гнездо (4 в раунде).
+Как пересобрать модели и добавить новый предмет — `docs/ITEMS.md`.
+Кадр в момент применения: `--shot-item=событие:мс` (`show`, `raise`, `hit`,
+`burn`, `lock`).
+
+```sh
+godot --path . -- --item-seed=5 --play="e2e4 M:*:e7e5" --shot-item=hit:30 --screenshot=hammer.png
+godot --path . -- --position=15 --play="A:g6f7" --shot-item=burn:700 --screenshot=ashtray.png
+godot --path . -- --position=19 --play="C:a2a3" --shot-item=lock:60 --screenshot=cuffs.png
+```
+
+Кадры — `screenshots/items_*.png`.
+
 Кадры этапа 6А — `screenshots/phase6a_*.png`: стол до и после (один ракурс,
 1600×900 и 1280×720), три редкости, рука с увеличенной картой, «Барьер»,
 «Раскол поля», «Наручники», «Молоток», второй раунд (перчатки белыми) и

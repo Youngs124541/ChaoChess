@@ -2,6 +2,7 @@ class_name Sfx
 extends RefCounted
 ## Короткие звуковые акценты ChaoChess, синтезированные при запуске
 ## (без внешних файлов): бумага карт, металл предметов, цепь «Наручников»,
+## всполох «Пепельницы»,
 ## каменный стук преграды, гул расходящейся доски и стук фигуры.
 ## Эффекты читаются и без звука — звук лишь подчёркивает материал.
 
@@ -26,6 +27,7 @@ static func stream(kind: String) -> AudioStreamWAV:
 		"chain": data = _chain(rng)
 		"stone": data = _stone(rng)
 		"board": data = _board(rng)
+		"burn": data = _burn(rng)
 		_: data = _tap(rng)
 	var wav := AudioStreamWAV.new()
 	wav.format = AudioStreamWAV.FORMAT_16_BITS
@@ -79,6 +81,22 @@ static func _paper(rng: RandomNumberGenerator) -> PackedFloat32Array:
 		lp = lerpf(lp, x, 0.35)
 		var crackle := rng.randf_range(-1.0, 1.0) if rng.randf() < 0.02 else 0.0
 		out[i] = ((x - lp) * 0.5 + crackle * 0.6) * _env(i, n, 0.05, 1.6) * 0.8
+	return out
+
+
+## Всполох в чаше: глухой «пых» низкого шума и потрескивание тления.
+static func _burn(rng: RandomNumberGenerator) -> PackedFloat32Array:
+	var n := int(RATE * 0.9)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var lp := 0.0
+	for i in n:
+		var t := float(i) / RATE
+		var x := rng.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, x, 0.06)
+		var whoosh := lp * 2.2 * minf(1.0, t / 0.03) * exp(-t * 5.0)
+		var crackle := rng.randf_range(-1.0, 1.0) * 0.7 if rng.randf() < 0.004 * (1.0 + t * 2.0) else 0.0
+		out[i] = (whoosh + crackle * exp(-t * 1.5)) * 0.7
 	return out
 
 

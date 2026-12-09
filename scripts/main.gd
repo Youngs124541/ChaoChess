@@ -94,6 +94,8 @@ var test_stock := false
 var item_prop: ItemProp = null
 ## Молоток, зависший над выбранной целью до подтверждения.
 var aim_prop: ItemProp = null
+## Эффекты предметов (искры удара, горящая карта) — убираются при перезапуске.
+var _fx_nodes: Array[Node3D] = []
 ## Явный seed предметов (--item-seed=N или тестовая позиция), -1 — случайно.
 var item_seed := -1
 ## Явный набор «Молотка» на первый ход (--hammer=b6,g7,h7), иначе пусто.
@@ -150,6 +152,10 @@ var _start_fen := ""
 var _shot_bot_phase := ""
 var _shot_bot_ms := -1
 var _shot_deadline := -1
+## Кадр в момент применения предмета (--shot-item=событие:мс): show — предмет
+## появился, raise — молоток занесён, hit — удар, burn — карта падает в чашу,
+## lock — наручники защёлкнулись.
+var _shot_item_event := ""
 
 var _tween: Tween
 var _shot_path := ""
@@ -885,14 +891,12 @@ func _place_aim_prop() -> void:
 	_remove_aim_prop()
 	if hammer_target == ChessMove.NO_SQUARE:
 		return
-	aim_prop = ItemProp.make(ChaosGame.Item.HAMMER)
+	# Молоток занесён над выбранной целью: та же поза, с которой начинается удар.
+	aim_prop = ItemProp.make_held(ChaosGame.Item.HAMMER)
 	aim_prop.name = "AimHammer"
 	add_child(aim_prop)
-	var node := board.piece_node(hammer_target)
-	var h := PieceFactory.height_of(absi(node.get_meta("piece"))) if node else 0.5
-	aim_prop.position = board.square_to_world(hammer_target) + Vector3(0.35, h + 0.15, 0.25)
-	aim_prop.rotation = Vector3(-0.5, 0.0, 0.7)
-	aim_prop.scale = Vector3.ONE * 0.55
+	var s := AIM_HAMMER_SCALE
+	aim_prop.transform = Transform3D(_free_hold_basis(HAMMER_RAISED_ROLL).scaled(Vector3.ONE * s), _free_strike_origin(hammer_target, s))
 
 
 func _remove_aim_prop() -> void:
@@ -906,6 +910,10 @@ func _remove_item_props() -> void:
 		item_prop.queue_free()
 	item_prop = null
 	_remove_aim_prop()
+	for fx in _fx_nodes:
+		if is_instance_valid(fx):
+			fx.queue_free()
+	_fx_nodes.clear()
 
 
 ## Применяет легальный ход и запускает анимацию. Ввод заблокирован до конца.
@@ -1139,9 +1147,11 @@ func _add_item_effect(t: Tween, glove: Glove, m: ChessMove) -> void:
 	var target := game.remap_square(m.item_target, m.board_width) if hammer else ChessMove.NO_SQUARE
 	if glove != null:
 		var side := -1.0 if glove == glove_left else 1.0
-		var show_pos := Vector3(side * 2.4, 2.5, -1.2)
+		# Чашу перчатка выносит ближе к центру стола и наклоняет к камере:
+		# сжигание должно читаться с игровой камеры.
+		var show_pos := Vector3(side * 2.4, 2.5, -1.2) if hammer else Vector3(side * 1.6, 3.0, 1.4)
 		t.tween_property(glove, "position", show_pos, glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-		t.parallel().tween_property(glove, "rotation", Vector3(0.45, 0, 0), glove_fly_time)
+		t.parallel().tween_property(glove, "rotation", Vector3(0.45 if hammer else 0.6, 0, 0), glove_fly_time)
 		t.tween_callback(_spawn_item_prop.bind(m.item_kind, glove))
 		t.tween_interval(item_show_time)
 	else:
@@ -1149,30 +1159,111 @@ func _add_item_effect(t: Tween, glove: Glove, m: ChessMove) -> void:
 		t.tween_callback(_spawn_item_prop.bind(m.item_kind, null, at))
 		t.tween_interval(item_show_time * 0.6)
 	if hammer:
-		var node := board.piece_node(target)
-		var h := PieceFactory.height_of(absi(node.get_meta("piece"))) if node else 0.5
-		var above := board.square_to_world(target) + Vector3(0, h + 0.25, 0.35)
-		if glove != null:
-			t.tween_property(glove, "position", above + Vector3(0, 0.7, 0.4), glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-			t.parallel().tween_property(glove, "rotation", Vector3(0.3, 0, 0), glove_fly_time)
-			# Перчатка показывает цель: прицел над фигурой до удара.
-			t.tween_callback(board.set_mark.bind(target, BoardView.Mark.HAMMER_TARGET))
-			t.tween_interval(0.18)
-		else:
-			t.tween_callback(func():
-				if item_prop:
-					item_prop.position = above + Vector3(0, 0.2, 0.3)
-					item_prop.rotation = Vector3(-1.1, 0, 0))
-		# Замах и удар.
-		t.tween_method(_swing_item.bind(glove), 0.0, 1.0, hammer_strike_time).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
-		t.tween_callback(_on_hammer_hit.bind(target))
-		t.tween_callback(Sfx.play.bind(self, "metal"))
-		t.tween_method(_swing_item.bind(glove), 1.0, 0.3, hammer_strike_time)
-		t.tween_interval(0.12)
+		_add_hammer_strike(t, glove, target)
 	else:
+		# Чаша — место действия: рубашка карты падает в неё, вспыхивает и тлеет.
+		t.tween_callback(_start_card_burn)
+		t.tween_interval(ItemFx.DROP_TIME)
 		t.tween_callback(hud.play_burn.bind(victim))
-		t.tween_interval(0.5)
+		t.tween_callback(Sfx.play.bind(self, "burn"))
+		t.tween_interval(ItemFx.BURN_TIME + 0.15)
 	t.tween_callback(_drop_item_prop)
+
+
+## Удар «Молотка». Перчатка (или сам молоток при ходе игрока) встаёт так,
+## чтобы в нижней точке замаха ударная грань легла на верх фигуры-цели:
+## замах — поворот вокруг оси пальцев, боёк идёт сбоку по дуге, хорошо
+## видной с камеры; в момент удара — искры и сплющенная фигура.
+func _add_hammer_strike(t: Tween, glove: Glove, target: Vector2i) -> void:
+	var contact := _hammer_contact(target)
+	if glove != null:
+		var side := 1.0 if glove.is_left else -1.0
+		var hs := float(ItemCatalog.entry(ChaosGame.Item.HAMMER)["hold_scale"])
+		var strike_local := glove.hold_transform() * (ItemProp.held_marker(ChaosGame.Item.HAMMER, "Strike", not glove.is_left) * hs)
+		var impact_rot := Vector3(0, 0, 0)
+		var at := contact - Basis.from_euler(impact_rot) * strike_local
+		var raised := Vector3(0, 0, side * HAMMER_RAISED_ROLL)
+		t.tween_property(glove, "position", at + Vector3(0, 0.15, 0), glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		t.parallel().tween_property(glove, "rotation", raised, glove_fly_time)
+		t.tween_callback(glove.set_pose.bind(Glove.Pose.FIST))
+		# Перчатка показывает цель: прицел под занесённым бойком.
+		t.tween_callback(board.set_mark.bind(target, BoardView.Mark.HAMMER_TARGET))
+		t.tween_interval(0.18)
+		t.tween_callback(_arm_item_shot.bind("raise"))
+		t.tween_method(_swing_glove.bind(glove, at + Vector3(0, 0.15, 0), at, side), 0.0, 1.0, hammer_strike_time).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
+		t.tween_callback(_on_hammer_hit.bind(target))
+		t.tween_callback(_spawn_impact.bind(contact))
+		t.tween_callback(Sfx.play.bind(self, "metal"))
+		t.tween_method(_swing_glove.bind(glove, at + Vector3(0, 0.15, 0), at, side), 1.0, 0.72, hammer_strike_time)
+		t.tween_interval(0.14)
+	else:
+		var s := FREE_HAMMER_SCALE
+		var origin := _free_strike_origin(target, s)
+		t.tween_callback(func():
+			if item_prop:
+				item_prop.transform = Transform3D(_free_hold_basis(HAMMER_RAISED_ROLL).scaled(Vector3.ONE * s), origin))
+		t.tween_callback(_arm_item_shot.bind("raise"))
+		t.tween_method(_swing_free.bind(origin, s), 0.0, 1.0, hammer_strike_time).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
+		t.tween_callback(_on_hammer_hit.bind(target))
+		t.tween_callback(_spawn_impact.bind(contact))
+		t.tween_callback(Sfx.play.bind(self, "metal"))
+		t.tween_method(_swing_free.bind(origin, s), 1.0, 0.72, hammer_strike_time)
+		t.tween_interval(0.14)
+
+
+## Замах занесённого молотка (поворот вокруг оси пальцев).
+const HAMMER_RAISED_ROLL := 1.45
+## Масштаб молотка без перчатки: при ходе игрока и над выбранной целью.
+const FREE_HAMMER_SCALE := 1.3
+const AIM_HAMMER_SCALE := 1.15
+
+
+## Точка контакта: верх фигуры-цели (или клетки, если фигуры нет).
+func _hammer_contact(target: Vector2i) -> Vector3:
+	var node := board.piece_node(target)
+	var h := PieceFactory.height_of(absi(node.get_meta("piece"))) if node else 0.0
+	return board.square_to_world(target) + Vector3(0, h + 0.02, 0)
+
+
+## Молоток без перчатки держит «невидимая левая рука»: те же оси хвата.
+func _free_hold_basis(roll: float) -> Basis:
+	return Basis(Vector3(0, 0, 1), roll) * Basis(Vector3(0, -1, 0), Vector3(1, 0, 0), Vector3(0, 0, 1))
+
+
+## Где хват молотка без перчатки, чтобы в нижней точке грань легла на цель.
+func _free_strike_origin(target: Vector2i, s: float) -> Vector3:
+	var strike := ItemProp.held_marker(ChaosGame.Item.HAMMER, "Strike") * s
+	return _hammer_contact(target) - _free_hold_basis(0.0) * strike
+
+
+## k = 0 — молоток занесён, 1 — грань на цели.
+func _swing_glove(k: float, glove: Glove, from: Vector3, to: Vector3, side: float) -> void:
+	glove.rotation = Vector3(0, 0, side * HAMMER_RAISED_ROLL * (1.0 - k))
+	glove.position = from.lerp(to, clampf(k, 0.0, 1.0))
+
+
+func _swing_free(k: float, origin: Vector3, s: float) -> void:
+	if item_prop != null and is_instance_valid(item_prop):
+		item_prop.transform = Transform3D(_free_hold_basis(HAMMER_RAISED_ROLL * (1.0 - k)).scaled(Vector3.ONE * s), origin)
+
+
+func _spawn_impact(at: Vector3) -> void:
+	_arm_item_shot("hit")
+	var fx := ItemFx.impact()
+	fx.position = at
+	add_child(fx)
+	_fx_nodes.append(fx)
+
+
+## Сжигание в чаше пепельницы (в руке перчатки или над доской).
+func _start_card_burn() -> void:
+	if item_prop == null or not is_instance_valid(item_prop):
+		return
+	_arm_item_shot("burn")
+	var fx := ItemFx.card_burn()
+	item_prop.add_child(fx)
+	fx.transform = Transform3D(item_prop.model.transform.basis, item_prop.local_marker("BowlCenter"))
+	_fx_nodes.append(fx)
 
 
 ## «Наручники»: предмет показывается, затем защёлкивается — цепь на
@@ -1193,14 +1284,14 @@ func _add_cuffs_effect(t: Tween, glove: Glove, m: ChessMove) -> void:
 			t.tween_property(glove, "position", tray + Vector3(0, 1.1, -0.2), glove_fly_time * 1.4).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 			t.parallel().tween_property(glove, "rotation", Vector3(0.9, 0, 0), glove_fly_time)
 			t.tween_callback(_drop_item_prop)
-			t.tween_callback(_lock_player_cuffs.bind(true))
-			t.tween_callback(Sfx.play.bind(self, "chain"))
-			t.tween_interval(0.25)
-		else:
-			t.tween_callback(_drop_item_prop)
-			t.tween_callback(_lock_glove_chain.bind(true))
+			t.tween_callback(_lock_player_cuffs.bind(true, true))
 			t.tween_callback(Sfx.play.bind(self, "chain"))
 			t.tween_interval(0.3)
+		else:
+			t.tween_callback(_drop_item_prop)
+			t.tween_callback(_lock_glove_chain.bind(true, true))
+			t.tween_callback(Sfx.play.bind(self, "chain"))
+			t.tween_interval(0.35)
 		return
 	# Ход игрока: наручники появляются над столом и летят к цели.
 	t.tween_callback(_spawn_item_prop.bind(ChaosGame.Item.CUFFS, null, Vector3(0, 2.6, 2.2)))
@@ -1211,11 +1302,11 @@ func _add_cuffs_effect(t: Tween, glove: Glove, m: ChessMove) -> void:
 			item_prop.position = _arc(Vector3(0, 2.6, 2.2), dest, k, 0.8), 0.0, 1.0, 0.35).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	t.tween_callback(_drop_item_prop)
 	if on_gloves:
-		t.tween_callback(_lock_glove_chain.bind(true))
+		t.tween_callback(_lock_glove_chain.bind(true, true))
 	else:
-		t.tween_callback(_lock_player_cuffs.bind(true))
+		t.tween_callback(_lock_player_cuffs.bind(true, true))
 	t.tween_callback(Sfx.play.bind(self, "chain"))
-	t.tween_interval(0.3)
+	t.tween_interval(0.35)
 
 
 ## Где лежат запасы предметов на столе: игрок — слева у ближнего края,
@@ -1225,15 +1316,18 @@ func item_tray_position(player: bool) -> Vector3:
 
 
 ## Цепь между запястьями перчаток: появляется при «Наручниках» на перчатках.
-func _lock_glove_chain(on: bool) -> void:
+## snap — дужки защёлкиваются на запястьях с анимацией (цепь видна сразу).
+func _lock_glove_chain(on: bool, snap := false) -> void:
+	if on and snap:
+		_arm_item_shot("lock")
 	if on and glove_chain == null:
+		for g in [glove_left, glove_right]:
+			g.set_cuffed(true, snap)
 		glove_chain = ItemProp.make_chain()
 		add_child(glove_chain)
 		_update_glove_chain()
-		for g in [glove_left, glove_right]:
-			g.set_cuffed(true)
 		# Замок и на подносе перчаток: их запас закрыт.
-		glove_tray_cuffs = _tray_cuffs_prop(false)
+		glove_tray_cuffs = _tray_cuffs_prop(false, snap)
 	elif not on and glove_chain != null:
 		glove_chain.queue_free()
 		glove_chain = null
@@ -1251,21 +1345,27 @@ func _update_glove_chain() -> void:
 
 
 ## Наручники у предметов игрока (его предметы закрыты на ход).
-func _lock_player_cuffs(on: bool) -> void:
+func _lock_player_cuffs(on: bool, snap := false) -> void:
+	if on and snap:
+		_arm_item_shot("lock")
 	if on and player_cuffs == null:
-		player_cuffs = _tray_cuffs_prop(true)
+		player_cuffs = _tray_cuffs_prop(true, snap)
 	elif not on and player_cuffs != null:
 		player_cuffs.queue_free()
 		player_cuffs = null
 
 
-## Большие наручники, защёлкнутые поверх подноса предметов участника.
-func _tray_cuffs_prop(player: bool) -> Node3D:
+## Большие наручники над подносом предметов участника: кольца обращены к
+## камере, как замок на запасе. snap — дужки защёлкиваются.
+func _tray_cuffs_prop(player: bool, snap := false) -> Node3D:
 	var p := ItemProp.make(ChaosGame.Item.CUFFS)
 	p.name = "PlayerCuffs" if player else "GloveTrayCuffs"
 	add_child(p)
-	p.position = item_tray_position(player) + Vector3(0, 0.05, 0)
-	p.rotation = Vector3(-PI / 2.0, 0.3, 0)
+	p.position = item_tray_position(player) + Vector3(0, 0.28, 0.15)
+	p.rotation = Vector3(1.05, 0.25 if player else -0.25, 0)
+	p.scale = Vector3.ONE * 1.1
+	if snap:
+		p.snap_shut(0.2)
 	return p
 
 
@@ -1286,26 +1386,26 @@ func _sync_effects(g: ChaosGame) -> void:
 
 func _spawn_item_prop(kind: int, glove: Glove, at := Vector3.ZERO) -> void:
 	_drop_item_prop()
-	item_prop = ItemProp.make(kind)
+	_arm_item_shot("show")
+	var hold_scale := float(ItemCatalog.entry(kind)["hold_scale"])
 	if glove != null:
+		# Предмет в хвате перчатки: точка Grip модели — в точке хвата кулака.
+		item_prop = ItemProp.make_held(kind, not glove.is_left)
 		glove.add_child(item_prop)
-		# Предмет в хвате перчатки, рукоятью вниз.
-		item_prop.position = Vector3(0, -0.35, 0.15)
-		item_prop.rotation = Vector3(-0.3, 0, 0)
-		item_prop.scale = Vector3.ONE * 0.9
-	else:
+		item_prop.transform = glove.hold_transform() * Transform3D(Basis.from_scale(Vector3.ONE * hold_scale), Vector3.ZERO)
+		glove.set_pose(Glove.Pose.FIST if kind == ChaosGame.Item.HAMMER else Glove.Pose.SHOW)
+	elif kind == ChaosGame.Item.HAMMER:
+		item_prop = ItemProp.make_held(kind)
 		add_child(item_prop)
 		item_prop.position = at
+	else:
+		# Чаша и наручники появляются над столом, наклонённые к камере.
+		item_prop = ItemProp.make(kind)
+		add_child(item_prop)
+		item_prop.position = at
+		item_prop.rotation = Vector3(0.55, 0.0, 0.0)
 		item_prop.scale = Vector3.ONE * 0.3
-		item_prop.create_tween().tween_property(item_prop, "scale", Vector3.ONE, 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-
-
-## k = 0 — замах, 1 — удар: поворот молотка (или перчатки с ним) вниз.
-func _swing_item(k: float, glove: Glove) -> void:
-	if glove != null:
-		glove.rotation.x = lerpf(-0.2, 1.1, k)
-	elif item_prop != null and is_instance_valid(item_prop):
-		item_prop.rotation.x = lerpf(-1.1, 0.5, k)
+		item_prop.create_tween().tween_property(item_prop, "scale", Vector3.ONE * hold_scale * 1.15, 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
 func _on_hammer_hit(target: Vector2i) -> void:
@@ -1670,6 +1770,10 @@ func _parse_args() -> void:
 			var v := arg.get_slice("=", 1)
 			_shot_bot_phase = v.get_slice(":", 0)
 			_shot_bot_ms = v.get_slice(":", 1).to_int()
+		elif arg.begins_with("--shot-item="):
+			var v := arg.get_slice("=", 1)
+			_shot_item_event = v.get_slice(":", 0)
+			_shot_bot_ms = v.get_slice(":", 1).to_int()
 		elif arg.begins_with("--bot-seed="):
 			bot_seed = arg.get_slice("=", 1).to_int()
 		elif arg.begins_with("--card-sheet="):
@@ -1853,6 +1957,11 @@ func _hand_card_of_kind(kind: int) -> int:
 
 
 var _elapsed_ms := 0.0
+
+
+func _arm_item_shot(event: String) -> void:
+	if _shot_path != "" and _shot_item_event == event and _shot_deadline < 0:
+		_shot_deadline = Time.get_ticks_msec() + _shot_bot_ms
 
 
 func _arm_bot_shot(phase: String) -> void:

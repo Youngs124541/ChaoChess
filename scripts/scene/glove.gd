@@ -77,25 +77,41 @@ func set_pose(p: int) -> void:
 			set_grip(0.0)
 
 
-## Браслет «Наручников» на манжете (цепь между перчатками рисует main).
-func set_cuffed(on: bool) -> void:
+## Масштаб дужки «Наручников» на запястье: кольцо модели (0,2 м) — по
+## толщине запястья перчатки.
+const CUFF_SCALE := 1.5
+
+
+## Точка хвата предмета в координатах перчатки: внутри сжатого кулака, под
+## ладонью. Оси: +Y — к большому пальцу (вдоль рукояти к рабочему концу),
+## +X — вниз от ладони (рабочее направление предмета), Z = X × Y.
+func hold_transform() -> Transform3D:
+	var side := 1.0 if is_left else -1.0
+	return Transform3D(Basis(Vector3(0, -1, 0), Vector3(side, 0, 0), Vector3(0, 0, side)), Vector3(0, 0.01, -0.33))
+
+
+## Точка запястья для дужки «Наручников»: ось кольца — вдоль руки (+Z),
+## +X — к другой перчатке (туда смотрит замок с ушком для цепи).
+func wrist_transform() -> Transform3D:
+	var inward := 1.0 if is_left else -1.0
+	var x := Vector3(inward, 0, 0)
+	var y := Vector3(0, 0, 1)
+	return Transform3D(Basis(x, y, x.cross(y)), Vector3(0, 0.24, -0.85))
+
+
+## Дужка «Наручников» на запястье (цепь между перчатками рисует main).
+## snap — защёлкнуть с анимацией челюсти.
+func set_cuffed(on: bool, snap := false) -> void:
 	if on and _shackle == null:
-		_shackle = Node3D.new()
-		_shackle.name = "Shackle"
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = Color(0.55, 0.5, 0.42)
-		mat.metallic = 0.85
-		mat.roughness = 0.35
-		var ring := MeshInstance3D.new()
-		var tm := TorusMesh.new()
-		tm.inner_radius = 0.34
-		tm.outer_radius = 0.43
-		ring.mesh = tm
-		ring.material_override = mat
-		ring.rotation.x = PI / 2.0
-		_shackle.add_child(ring)
-		_shackle.position = Vector3(0, 0.02, -0.5)
-		_hand.add_child(_shackle)
+		var cuff := ItemProp.make(ChaosGame.Item.CUFFS)
+		cuff.name = "Shackle"
+		cuff.model.keep_only(["CuffL"])
+		var wrist := cuff.model.marker_transform("CuffWristL")
+		cuff.transform = wrist_transform() * Transform3D(Basis.from_scale(Vector3.ONE * CUFF_SCALE), Vector3.ZERO) * wrist.affine_inverse()
+		add_child(cuff)
+		_shackle = cuff
+		if snap:
+			cuff.snap_shut()
 	elif not on and _shackle != null:
 		_shackle.queue_free()
 		_shackle = null
@@ -105,8 +121,11 @@ func is_cuffed() -> bool:
 	return _shackle != null
 
 
-## Мировая точка запястья (сюда крепится цепь «Наручников»).
+## Мировая точка, к которой крепится цепь «Наручников»: ушко замка дужки
+## (без дужки — запястье).
 func wrist_position() -> Vector3:
+	if _shackle != null:
+		return (_shackle as ItemProp).global_marker("ChainL")
 	if _hand == null:
 		return global_position
 	return _hand.to_global(Vector3(0, -0.15, -0.5))
