@@ -1,0 +1,4 @@
+.godot/
+*.import
+/.claude/settings.local.json
+/screenshots/tmp/

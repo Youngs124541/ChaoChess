@@ -1,0 +1,46 @@
+class_name ChessMove
+extends RefCounted
+## Один шахматный ход. Создаётся только генератором ходов ChessGame,
+## поэтому все поля уже согласованы с позицией, в которой ход легален.
+
+enum Flag { NORMAL, DOUBLE_PUSH, EN_PASSANT, CASTLE_KING, CASTLE_QUEEN }
+
+const NO_SQUARE := Vector2i(-1, -1)
+
+var from: Vector2i
+var to: Vector2i
+## Фигура со знаком: белые > 0, чёрные < 0 (см. ChessGame.PAWN и т.д.).
+var piece: int = 0
+## Взятая фигура со знаком, 0 — без взятия.
+var captured: int = 0
+## Клетка, на которой стояла взятая фигура (для взятия на проходе != to).
+var capture_square: Vector2i = NO_SQUARE
+## Тип фигуры превращения без знака (ChessGame.QUEEN...), 0 — нет.
+var promotion: int = 0
+var flag: int = Flag.NORMAL
+## Для рокировки — откуда и куда идёт ладья.
+var rook_from: Vector2i = NO_SQUARE
+var rook_to: Vector2i = NO_SQUARE
+
+
+func is_capture() -> bool:
+	return captured != 0
+
+
+func is_castle() -> bool:
+	return flag == Flag.CASTLE_KING or flag == Flag.CASTLE_QUEEN
+
+
+func is_promotion() -> bool:
+	return promotion != 0
+
+
+static func square_name(sq: Vector2i) -> String:
+	return "%s%d" % [char(97 + sq.x), sq.y + 1]
+
+
+func uci() -> String:
+	var s := square_name(from) + square_name(to)
+	if promotion != 0:
+		s += ["", "p", "n", "b", "r", "q", "k"][promotion]
+	return s
