@@ -1,6 +1,7 @@
 """«Пепельница»: низкая тяжёлая чаша из тёмного базальта с латунным
 пояском, тремя выемками на ободе, копотью внутри и обожжённым знаком на
-дне. В одной выемке — окурок с тлеющим концом (отдельный объект Ember).
+дне. На дне — горка тлеющего пепла (отдельный объект AshHeap: тлеющие
+точки запечены в карту свечения, в игре они мерцают).
 
 Оси (Blender): чаша стоит на плоскости XY, ось Z — вверх. Точка Bowl —
 центр дна чаши: здесь сгорает карта.
@@ -27,8 +28,6 @@ def materials():
                             edge_wear=0.6, edge_color=(0.9, 0.72, 0.4), bump=0.1),
         "scorch": L.material("AshScorch", (0.012, 0.006, 0.004), 0.95, 0.0, noise_amount=0.4, bump=0.0,
                              emission=(1.0, 0.28, 0.04), emission_strength=0.22),
-        "paper": L.material("AshPaper", (0.5, 0.47, 0.4), 0.85, 0.0, noise_amount=0.15,
-                            soot={"radius": 0.5, "top": 0.0, "bottom": -1.0}, bump=0.05),
         "ash": L.material("AshGrey", (0.09, 0.088, 0.085), 0.95, 0.0, noise_amount=0.5, bump=0.3),
     }
 
@@ -86,21 +85,51 @@ def _band(m):
     return [band] + studs
 
 
-def _stub(m):
-    # Окурок лежит в первой выемке: фильтр снаружи, пепел над чашей.
-    a = NOTCHES[0]
-    tilt = -0.12  # внутренний конец чуть ниже
-    stub = L.cylinder("Stub", 0.024, 0.024, 0.15, 14, mat=m["paper"])
-    ash = L.cylinder("StubAsh", 0.022, 0.02, 0.035, 14, (0, 0, -0.092), mat=m["ash"])
-    stub = L.join([stub, ash], "Stub")
-    stub.rotation_euler = (0, math.pi / 2 + tilt, a)
-    center = (0.37 * math.cos(a), 0.37 * math.sin(a), RIM_Z + 0.006)
-    stub.location = center
-    L.apply_transform(stub)
-    d = 0.075 + 0.035 + 0.004
-    out = (math.cos(tilt) * math.cos(a), math.cos(tilt) * math.sin(a), -math.sin(tilt))
-    tip = tuple(center[i] - out[i] * d for i in range(3))
-    return stub, tip, tilt
+def _ember_ash():
+    """Пепел с тлеющими точками: свечение — по порогу шума."""
+    import bpy
+    mat = L.material("AshEmbers", (0.03, 0.028, 0.027), 0.97, 0.0, noise_amount=0.6,
+                     noise_scale=40.0, bump=0.4, bump_scale=70.0,
+                     emission=(1.0, 0.22, 0.03), emission_strength=5.0)
+    nt = mat.node_tree
+    bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+    coord = next(n for n in nt.nodes if n.type == "TEX_COORD")
+    noise = nt.nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = 26.0
+    noise.inputs["Detail"].default_value = 4.0
+    nt.links.new(coord.outputs["Object"], noise.inputs["Vector"])
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.elements[0].position = 0.62
+    ramp.color_ramp.elements[0].color = (0, 0, 0, 1)
+    ramp.color_ramp.elements[1].position = 0.7
+    ramp.color_ramp.elements[1].color = (1.0, 0.2, 0.03, 1)
+    nt.links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
+    nt.links.new(ramp.outputs["Color"], bsdf.inputs["Emission Color"])
+    return mat
+
+
+def _ash_heap():
+    """Горка пепла чуть в стороне от центра (знак на дне виден) и хлопья."""
+    import bmesh
+    mat = _ember_ash()
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=48, v_segments=20, radius=1.0)
+    for v in bm.verts:
+        v.co.x *= 0.17
+        v.co.y *= 0.14
+        v.co.z = max(v.co.z, -0.05) * 0.035
+    heap = L.bm_to_object("AshHeap", bm, mat=mat)
+    heap.location = (0.07, -0.05, FLOOR_Z + 0.004)
+    L.apply_transform(heap)
+    L.displace_noise(heap, 0.03, 0.022)
+    parts = [heap]
+    for i, (x, y, r) in enumerate([(-0.12, 0.1, 0.035), (-0.05, 0.17, 0.025), (0.18, 0.1, 0.03),
+                                   (-0.17, -0.06, 0.028), (0.02, -0.19, 0.03)]):
+        f = L.box("Flake%d" % i, (r * 1.4, r, 0.005), (x, y, FLOOR_Z + 0.008), mat=mat)
+        f.rotation_euler = (0.1 * i, 0.15, i * 1.3)
+        L.apply_transform(f)
+        parts.append(f)
+    return L.join(parts, "AshHeap")
 
 
 def build():
@@ -109,18 +138,18 @@ def build():
     m = materials()
     bowl = _bowl(m)
     band = _band(m)
-    stub, tip, tilt = _stub(m)
-    obj = L.join([bowl, stub] + band, "Ashtray")
+    obj = L.join([bowl] + band, "Ashtray")
     L.smooth(obj, 40)
     for c in list(obj.users_collection):
         c.objects.unlink(obj)
     col.objects.link(obj)
-    ember_mat = L.material("AshEmber", (1.0, 0.3, 0.05), 0.6, 0.0, noise_amount=0.0, bump=0.0,
-                           emission=(1.0, 0.35, 0.05), emission_strength=4.0)
-    ember = L.cylinder("Ember", 0.021, 0.018, 0.012, 14, tip, col=col, mat=ember_mat)
-    ember.rotation_euler = (0, math.pi / 2 + tilt, NOTCHES[0])
+    heap = _ash_heap()
+    L.smooth(heap, 70)
+    for c in list(heap.users_collection):
+        c.objects.unlink(heap)
+    col.objects.link(heap)
     L.empty("Bowl", BOWL, col)
     return [obj]
 
 
-BAKE = {"Ashtray": 1024}
+BAKE = {"Ashtray": 1024, "AshHeap": 512}

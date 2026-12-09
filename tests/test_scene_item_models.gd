@@ -149,3 +149,21 @@ func test_tray_models() -> void:
 			var box: AABB = (p as ItemProp).model.mesh_aabb(tray)
 			check(box.position.y > -0.05 and box.position.y < 0.15, "tray item rests on the tray (%.2f)" % box.position.y)
 		check(kinds.has(HAMMER) and kinds.has(ASHTRAY), "tray shows hammer and ashtray models")
+		check(props.size() == 4 and tray.get_node("Nests").get_children().filter(func(n): return String(n.name).begins_with("Nest")).size() == 4, "four nests, one copy in each")
+		var zs := {}
+		for p in props:
+			zs[snappedf((p as ItemProp).position.z, 0.01)] = true
+		check(zs.size() == props.size(), "every copy lies in its own nest")
+	# Израсходованная копия оставляет пустое гнездо, остальные не сдвигаются.
+	var tray: ItemTray = main.archive.trays[0]
+	var before := {}
+	for p in tray.find_children("Slot*", "", true, false):
+		before[String(p.name)] = (p as Node3D).position
+	tray.set_stock([HAMMER, ASHTRAY], [1, 2], true)
+	var after := tray.find_children("Slot*", "", true, false).filter(func(n): return not n.is_queued_for_deletion())
+	check(after.size() == 3, "used copy leaves its nest empty")
+	var kept := true
+	for p in after:
+		if not before.has(String(p.name)) or before[String(p.name)].distance_to((p as Node3D).position) > 0.001:
+			kept = false
+	check(kept, "remaining copies stay in their nests")

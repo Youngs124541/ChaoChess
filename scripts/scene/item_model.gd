@@ -28,10 +28,33 @@ var _hinges: Array[Node3D] = []
 static var _tuned := {}
 
 
+## Тлеющие части (узлы с именем на «AshHeap»): свечение мерцает.
+var _smoulder: Array[StandardMaterial3D] = []
+var _time := 0.0
+
+
 func _ready() -> void:
 	for n in find_children("*_Hinge", "Node3D", true, false):
 		_hinges.append(n)
 	_tune_materials()
+	for n in find_children("AshHeap*", "MeshInstance3D", true, false):
+		var m := n as MeshInstance3D
+		for i in m.mesh.get_surface_count():
+			var mat := m.get_surface_override_material(i) as StandardMaterial3D
+			if mat != null:
+				mat = mat.duplicate() as StandardMaterial3D
+				m.set_surface_override_material(i, mat)
+				_smoulder.append(mat)
+	_time = randf() * 10.0
+	set_process(not _smoulder.is_empty())
+
+
+func _process(delta: float) -> void:
+	_time += delta
+	# Медленное неровное дыхание углей.
+	var k := 1.0 + 0.35 * sin(_time * 2.3) + 0.2 * sin(_time * 5.7 + 1.3)
+	for mat in _smoulder:
+		mat.emission_energy_multiplier = k
 
 
 func marker(marker_name: String) -> Node3D:

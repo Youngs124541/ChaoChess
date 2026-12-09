@@ -1214,8 +1214,8 @@ func _add_hammer_strike(t: Tween, glove: Glove, target: Vector2i) -> void:
 ## Замах занесённого молотка (поворот вокруг оси пальцев).
 const HAMMER_RAISED_ROLL := 1.45
 ## Масштаб молотка без перчатки: при ходе игрока и над выбранной целью.
-const FREE_HAMMER_SCALE := 1.0
-const AIM_HAMMER_SCALE := 0.9
+const FREE_HAMMER_SCALE := 1.3
+const AIM_HAMMER_SCALE := 1.15
 
 
 ## Точка контакта: верх фигуры-цели (или клетки, если фигуры нет).
@@ -1363,7 +1363,7 @@ func _tray_cuffs_prop(player: bool, snap := false) -> Node3D:
 	add_child(p)
 	p.position = item_tray_position(player) + Vector3(0, 0.28, 0.15)
 	p.rotation = Vector3(1.05, 0.25 if player else -0.25, 0)
-	p.scale = Vector3.ONE * 0.85
+	p.scale = Vector3.ONE * 1.1
 	if snap:
 		p.snap_shut(0.2)
 	return p

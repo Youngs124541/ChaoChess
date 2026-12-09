@@ -16,23 +16,23 @@ const ENTRIES := {
 		"scene": "res://scenes/items/hammer.tscn",
 		# Лежит на боку знаком вверх, рукоять поперёк подноса.
 		"tray": Vector3(-PI / 2.0, PI / 2.0, 0.0),
-		"tray_scale": 0.95,
-		"hold_scale": 1.0,
+		"tray_scale": 1.12,
+		"hold_scale": 1.3,
 	},
 	ChaosGame.Item.ASHTRAY: {
 		"name": "Ashtray",
 		"scene": "res://scenes/items/ashtray.tscn",
 		"tray": Vector3(0.0, 0.6, 0.0),
-		"tray_scale": 0.7,
+		"tray_scale": 0.86,
 		"hold_scale": 1.05,
 	},
 	ChaosGame.Item.CUFFS: {
 		"name": "Cuffs",
 		"scene": "res://scenes/items/cuffs.tscn",
-		# Цепью вдоль подноса.
-		"tray": Vector3(0.0, PI / 2.0, 0.0),
-		"tray_scale": 0.72,
-		"hold_scale": 0.95,
+		# Цепью поперёк подноса, каждая дужка у своего борта.
+		"tray": Vector3(0.0, 0.0, 0.0),
+		"tray_scale": 0.76,
+		"hold_scale": 1.25,
 	},
 }
 
