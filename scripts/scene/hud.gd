@@ -1,26 +1,16 @@
 class_name Hud
 extends CanvasLayer
-## Интерфейс раунда: чей ход, шах, последний ход, итог, выбор превращения,
-## руки карт хаоса (слева белые, справа чёрные) и панель подтверждения карты.
-## Лицевую сторону карт видит только владелец, открывший руку в свой ход.
-##
-## Этап 6А: рука компактная — мини-карты в ряд; при наведении или выборе
-## карты рядом с рукой показывается увеличенная карта (название, редкость,
-## правило, причина недоступности). Запасы предметов — компактные счётчики
-## (объёмные предметы лежат на краях стола), «Наручники» отмечаются
-## плашкой с цепью над счётчиками скованной стороны.
+## Рука игрока выдвигается от нижней кромки, когда курсор опускается к рубашкам.
+## Чужие карты остаются закрытыми. Счётчики и предметы закреплены за участниками.
 
 signal new_round_requested
 signal promotion_chosen(piece_type: int)
-signal hand_toggle_requested
 signal card_chosen(card_id: int)
 signal action_confirmed
 signal action_cancelled
 signal item_chosen(kind: int)
 
 const PIECE_NAMES := {1: "пешка", 2: "конь", 3: "слон", 4: "ладья", 5: "ферзь", 6: "король"}
-## Оставляет под рукой место для кнопки и предметов при высоте окна 900.
-const HAND_SCROLL_HEIGHT := 300.0
 ## Палитра архива: тёмная тушь панелей и латунь рамок.
 const PANEL_BG := Color(0.035, 0.05, 0.055, 0.84)
 const BRASS := Color(0.78, 0.6, 0.3, 0.85)
@@ -58,7 +48,10 @@ var selected_card_kind := -1
 var _selected_seat := 0
 ## Плашки «Наручников» над счётчиками: [игрок, соперник].
 var _cuff_badges: Array[PanelContainer] = []
-var _hand_buttons: Array[Button] = []
+var _hand_slides: Array[Tween] = [null, null]
+var _hand_y := [INF, INF]
+var _near_seat := 0
+var _deal_backs: Array[Control] = []
 var _action_panel: PanelContainer
 var _action_label: Label
 var _confirm_button: Button
@@ -124,8 +117,11 @@ func _ready() -> void:
 	_info_label = Label.new()
 	_info_label.add_theme_font_size_override("font_size", 15)
 	_info_label.add_theme_color_override("font_color", Color(0.7, 0.68, 0.8))
-	_info_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	_info_label.position = Vector2(18, -34)
+	_info_label.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	_info_label.position = Vector2(18, 230)
+	_info_label.size.x = 278
+	_info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_info_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_info_label.text = "ЛКМ — выбрать фигуру и клетку   ПКМ / Esc — отмена   R — новый раунд   F2 — тестовые позиции"
 	root.add_child(_info_label)
 
@@ -216,8 +212,10 @@ func _build_hand_panel(root: Control, color: int) -> void:
 	alert.custom_minimum_size = Vector2(236, 0)
 	var scroll := ScrollContainer.new()
 	scroll.name = "HandScroll"
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	col.add_child(scroll)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(scroll)
 	var cards := HBoxContainer.new()
 	cards.name = "Cards"
 	cards.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -225,20 +223,12 @@ func _build_hand_panel(root: Control, color: int) -> void:
 	cards.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.add_child(cards)
 	cards.sort_children.connect(_fan_hand.bind(cards), CONNECT_DEFERRED)
-	var btn := Button.new()
-	btn.name = "ToggleHand"
-	btn.text = "Показать мои карты"
-	btn.add_theme_font_size_override("font_size", 17)
-	btn.custom_minimum_size = Vector2(236, 40)
-	btn.pressed.connect(func(): hand_toggle_requested.emit())
-	col.add_child(btn)
 	_hand_panels.append(p)
 	_hand_titles.append(title)
 	_hand_info.append(info)
 	_hand_alert.append(alert)
 	_hand_scrolls.append(scroll)
 	_hand_cards.append(cards)
-	_hand_buttons.append(btn)
 
 
 ## Keep the hand slots fixed while turning their artwork and captions together.
@@ -248,7 +238,8 @@ func _fan_hand(cards: HBoxContainer) -> void:
 		var card := cards.get_child(i) as CardFace
 		if card == null:
 			continue
-		var tilt := 0.0 if count < 2 else lerpf(-3.0, 3.0, float(i) / (count - 1))
+		var spread := 3.0 if card.face_up else 9.0
+		var tilt := 0.0 if count < 2 else lerpf(-spread, spread, float(i) / (count - 1))
 		for visual in card.get_children():
 			if visual is Control:
 				visual.pivot_offset = card.size * 0.5 - visual.position
@@ -378,6 +369,7 @@ func item_faces(color: int) -> Array[ItemFace]:
 func play_burn(color: int) -> void:
 	var box := _hand_cards[_seat(color)]
 	var at := box.global_position + Vector2(box.size.x / 2.0 - CardFace.MINI_SIZE.x / 2.0, 0)
+	at.y = clampf(at.y, 8.0, _root.size.y - CardFace.MINI_SIZE.y - 8.0)
 	var back := CardFace.make(-1, -1, false, false, "", true)
 	back.name = "BurningCard"
 	back.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -423,6 +415,9 @@ func burn_effect_active() -> bool:
 
 ## Перезапуск: убрать временные эффекты.
 func clear_effects() -> void:
+	for back in _deal_backs:
+		back.queue_free()
+	_deal_backs.clear()
 	for n in _burn_nodes:
 		if is_instance_valid(n):
 			n.queue_free()
@@ -476,8 +471,9 @@ func _build_action_panel(root: Control) -> void:
 
 ## Перерисовывает обе руки. open_color — чья рука открыта лицом (-1 — ничья).
 ## input_ok — можно ли сейчас выбирать карты (не идёт анимация, раунд не окончен).
-func update_hands(game: ChaosGame, open_color: int, input_ok: bool) -> void:
+func update_hands(game: ChaosGame, open_color: int, input_ok: bool, local_turn := false) -> void:
 	open_hand = open_color
+	_near_seat = _seat(game.side_to_move) if local_turn else 0
 	for color in [ChessGame.WHITE, ChessGame.BLACK]:
 		var seat := _seat(color)
 		var label := ChaosMatch.color_name(color).capitalize()
@@ -499,26 +495,22 @@ func update_hands(game: ChaosGame, open_color: int, input_ok: bool) -> void:
 		for c in box.get_children():
 			box.remove_child(c)
 			c.queue_free()
-		var show_faces: bool = open_color == color and active
+		var near := seat == _near_seat
+		var show_faces: bool = open_color == color and active and near
+		box.add_theme_constant_override("separation", 5 if show_faces else (-58 if near else -15))
+		box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		for c in game.hand(color):
 			var card: CardFace
 			if show_faces:
 				var st := game.card_status(c.id)
-				card = CardFace.make(c.id, c.kind, true, st.ok and input_ok, "Можно сыграть" if st.ok else ChaosGame.block_text(st), true)
+				card = CardFace.make(c.id, c.kind, true, st.ok and input_ok, "Можно сыграть" if st.ok else ChaosGame.block_text(st))
+				card.mouse_filter = Control.MOUSE_FILTER_STOP
 				card.pressed.connect(func(id: int): card_chosen.emit(id))
-				card.hovered.connect(_on_card_hovered.bind(seat))
+				card.hovered.connect(_on_card_hovered)
 			else:
-				card = CardFace.make(-1, -1, false, false, "", true)
+				card = CardFace.make(-1, -1, false, false, "", not near)
 			box.add_child(card)
-		if n == 0:
-			var empty := _make_label(box, 14, Color(0.6, 0.58, 0.7))
-			empty.text = "Рука пуста"
-		var scroll := _hand_scrolls[seat]
-		scroll.custom_minimum_size.y = minf(box.get_combined_minimum_size().y, HAND_SCROLL_HEIGHT)
-		scroll.scroll_vertical = 0
-		var btn := _hand_buttons[seat]
-		btn.visible = active and input_ok and n > 0
-		btn.text = "Скрыть карты (H)" if show_faces else "Показать мои карты (H)"
+		_layout_hand(seat, near, show_faces, n)
 	# Увеличенная карта: выбранная для действия — постоянно, иначе по наведению.
 	if selected_card_kind >= 0:
 		_show_zoom(selected_card_kind, _selected_seat, "Выбрана: сделайте ход или Esc", true)
@@ -526,15 +518,89 @@ func update_hands(game: ChaosGame, open_color: int, input_ok: bool) -> void:
 		_hide_zoom()
 
 
-## Наведение на мини-карту: увеличенная лицевая сторона рядом с рукой.
-func _on_card_hovered(card: CardFace, inside: bool, seat: int) -> void:
-	if selected_card_kind >= 0:
-		return
-	if inside and is_instance_valid(card) and card.face_up:
-		_show_zoom(card.kind, seat, card.reason, card.playable)
-	else:
-		_hide_zoom()
+## The full text travels with the drawer. Hovering turns that same leaf in place.
+func _on_card_hovered(card: CardFace, inside: bool) -> void:
+	if inside and not card.has_meta("inspected"):
+		card.set_meta("inspected", true)
+		card.inspect()
 
+
+func _layout_hand(seat: int, near: bool, opened: bool, count: int) -> void:
+	var shelf := _hand_scrolls[seat]
+	shelf.visible = count > 0
+	var card_size := CardFace.FULL_SIZE if near else CardFace.MINI_SIZE
+	var gap := _hand_cards[seat].get_theme_constant("separation")
+	var width := minf(920, count * card_size.x + maxi(count - 1, 0) * gap + 16)
+	var height := maxf(card_size.y, _hand_cards[seat].get_combined_minimum_size().y) + 10
+	var anchor := 1.0 if near else 0.0
+	var swapped := shelf.anchor_top != anchor
+	shelf.anchor_top = anchor
+	shelf.anchor_bottom = anchor
+	shelf.anchor_left = 0.5 if near else 0.76
+	shelf.anchor_right = shelf.anchor_left
+	shelf.offset_left = -width / 2
+	shelf.offset_right = width / 2
+	var target := -height - 8 if opened else (-44.0 if near else -height + 45.0)
+	if _hand_y[seat] == target and not swapped:
+		return
+	if _hand_slides[seat] and _hand_slides[seat].is_valid():
+		_hand_slides[seat].kill()
+	var start := shelf.offset_top
+	if swapped or is_inf(_hand_y[seat]):
+		start = target
+	_hand_y[seat] = target
+	var place := func(y: float):
+		shelf.offset_top = y
+		shelf.offset_bottom = y + height
+	place.call(start)
+	_hand_slides[seat] = shelf.create_tween()
+	_hand_slides[seat].tween_method(place, start, target, 0.22).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+
+
+func in_hand_region(screen_point: Vector2, opened: bool) -> bool:
+	var shelf := _hand_scrolls[_near_seat]
+	if not visible or not shelf.visible:
+		return false
+	var point := _root.get_global_transform_with_canvas().affine_inverse() * screen_point
+	var rect := shelf.get_rect()
+	# Include the path the pointer takes while the hand is still rising.
+	rect.position.y = _root.size.y - (rect.size.y + 24 if opened else 44.0)
+	rect.size.y = _root.size.y - rect.position.y
+	return rect.has_point(point)
+
+
+func deal_from(screen_point: Vector2, counts: Array) -> void:
+	var start := _root.get_global_transform_with_canvas().affine_inverse() * screen_point
+	for seat in 2:
+		var box := _hand_cards[seat]
+		var count := mini(int(counts[seat]), box.get_child_count())
+		for i in count:
+			var dest := box.get_child(box.get_child_count() - count + i) as CardFace
+			var back := TextureRect.new()
+			back.texture = preload("res://assets/card_portraits/back.png")
+			back.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			back.size = Vector2(72, 100)
+			back.pivot_offset = back.size / 2
+			back.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			_root.add_child(back)
+			_deal_backs.append(back)
+			back.position = start - back.pivot_offset
+			back.rotation = -0.15
+			back.hide()
+			var receiver := weakref(dest) as WeakRef
+			dest.modulate.a = 0.0
+			var end := dest.get_global_rect().get_center() - back.pivot_offset
+			var fly := back.create_tween()
+			fly.tween_interval(0.10 * (2 * i + seat))
+			fly.tween_callback(back.show)
+			fly.tween_property(back, "position", end, 0.46).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+			fly.parallel().tween_property(back, "rotation", 0.09 if seat == 0 else -0.12, 0.46)
+			fly.tween_callback(func():
+				var card := receiver.get_ref() as CardFace
+				if card:
+					card.modulate.a = 1.0
+				_deal_backs.erase(back)
+				back.queue_free())
 
 ## Карта, выбранная для действия (kind -1 — снять). seat_color — чья карта.
 func set_selected_card(kind: int, seat_color: int) -> void:
@@ -552,6 +618,7 @@ func _show_zoom(kind: int, seat: int, reason: String, playable: bool) -> void:
 		return
 	_hide_zoom()
 	_zoom = CardFace.make(-2, kind, true, playable, reason)
+	_info_label.hide()
 	_zoom.name = "ZoomCard"
 	_zoom.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_zoom.mouse_default_cursor_shape = Control.CURSOR_ARROW
@@ -594,6 +661,7 @@ func show_card_sheet(kinds: Array) -> void:
 
 
 func _hide_zoom() -> void:
+	_info_label.show()
 	if _zoom != null and is_instance_valid(_zoom):
 		_zoom.queue_free()
 	_zoom = null

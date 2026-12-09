@@ -18,6 +18,7 @@ func run_async(p_tree: SceneTree) -> void:
 	tree.root.add_child(main)
 	await frames(3)
 	await test_deal_and_hidden_hands()
+	await test_lower_edge_hand()
 	await test_expand_by_clicks()
 	await test_preview_cancel()
 	await test_shrink_by_buttons()
@@ -125,6 +126,34 @@ func test_deal_and_hidden_hands() -> void:
 	check(main.game.hand(0)[0].id not in old_ids and main.game.hand(0).size() == 3, "restart deals a new hand")
 
 
+func move_pointer(point: Vector2) -> void:
+	var event := InputEventMouseMotion.new()
+	event.position = main.get_viewport().get_final_transform() * point
+	event.global_position = event.position
+	main.get_viewport().push_input(event)
+	await frames(2)
+
+
+func test_lower_edge_hand() -> void:
+	main.load_test_position(POS_EXPAND)
+	var viewport_size: Vector2 = main.hud._root.size
+	var center := viewport_size * 0.5
+	var edge := Vector2(center.x, viewport_size.y - 5)
+	await move_pointer(center)
+	await move_pointer(edge)
+	check(main.hand_open, "moving to the visible card backs opens the hand")
+	await move_pointer(center)
+	check(not main.hand_open, "looking back at the board lowers the hand")
+	await move_pointer(edge)
+	await tree.create_timer(0.26).timeout
+	var face: CardFace = main.hud.visible_card_faces()[0]
+	check(face.size_mode == CardFace.Size.FULL and face.visible_texts().has(ChaosGame.CARD_TEXT[face.kind]),
+		"raised cards display the rule before committing")
+	await click_gui(face.get_global_rect().get_center())
+	check(not main.hand_open and main.mode == main.Mode.RESIZE_PREVIEW,
+		"clicking an edge-revealed card enters its normal choice flow")
+	main.cancel_card_mode()
+
 func test_expand_by_clicks() -> void:
 	main.load_test_position(POS_EXPAND)
 	var a1_world: Vector3 = main.board.square_to_world(main.game.square_from_name("a1"))
@@ -137,7 +166,7 @@ func test_expand_by_clicks() -> void:
 		if f.card_id == id:
 			face = f
 	check(face != null and face.playable, "expand face playable")
-	await frames(2)  # раскладка руки устанавливается за кадр
+	await tree.create_timer(0.26).timeout  # рука закончила выдвигаться
 	await click_gui(face.get_global_rect().get_center())
 	check(main.mode == main.Mode.RESIZE_PREVIEW, "mouse click on card face chooses it")
 	check(main.mode == main.Mode.RESIZE_PREVIEW and main.board.files == 10, "preview builds 10-wide board")

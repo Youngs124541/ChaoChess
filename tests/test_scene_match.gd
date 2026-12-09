@@ -155,6 +155,8 @@ func test_handoff_and_choice_hide_hands() -> void:
 	await frames(2)
 	check(ms().phase == PH.PLAYING and ms().round_number == 2 and not main.overlay.is_open(), "round 2 starts after both choices")
 	check(main.game.hand(W).size() == 3 and main.game.hand(B).size() == 3, "3 cards each, no extras")
+	check(ms().drawn_counts == [2, 3] and main.hud._deal_backs.size() == 5,
+		"the deck deals only the new cards after keeping one and redrawing the other hand")
 	check(main.game.hand(B)[0].kind == R, "the player's kept Rook step follows them to black")
 	check(main.hud.visible and main.hud.open_hand == -1 and main.hud.visible_card_faces().is_empty(), "round 2 starts with closed hands")
 	check(card_names_in(overlay_text()).is_empty(), "no card names left on the match screens")

@@ -46,6 +46,8 @@ var match_winner := -1
 var last_result := {}
 ## Виды карт, с которыми начинается текущий раунд: [игрок, соперник].
 var round_hands := [[], []]
+## Число новых карт в раздаче каждому участнику (оставленная карта уже в руке).
+var drawn_counts := [0, 0]
 ## Остаток руки после раунда: [игрок, соперник], элементы {"id", "kind"} —
 ## копия руки из партии, поэтому сыгранных и сожжённых карт в нём нет.
 var leftover := [[], []]
@@ -99,6 +101,8 @@ func new_match(first_hands: Array = []) -> void:
 		round_hands = [first_hands[0].duplicate(), first_hands[1].duplicate()]
 	else:
 		round_hands = [ChaosGame.random_kinds(rng), ChaosGame.random_kinds(rng)]
+	for seat in 2:
+		drawn_counts[seat] = round_hands[seat].size()
 
 
 ## Отладка и сценарии: начать с заданного счёта (например, 2:2).
@@ -262,6 +266,7 @@ func _deal_next_round() -> void:
 			next[c].append_array(ChaosGame.draw_kinds(rng, DRAW_AFTER_KEEP))
 		else:
 			next[c].append_array(ChaosGame.draw_kinds(rng, ChaosGame.HAND_SIZE))
+		drawn_counts[c] = next[c].size() - (1 if ch.choice == Choice.KEEP_ONE else 0)
 	round_hands = next
 	round_number += 1
 	# Партия нового раунда ещё не создана: до setup_round ничего не засчитывается.

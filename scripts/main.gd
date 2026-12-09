@@ -71,6 +71,11 @@ var preview: ChaosGame = null
 var pending: ChessMove = null
 ## Открыта ли лицом рука стороны, чья очередь.
 var hand_open := false
+var _hover_hand := false
+var _in_hand_edge := false
+var _board_pitch := 0.0
+var _looking_down := false
+var _look_tween: Tween
 ## Карта, которую сейчас показывает перчатка.
 var card_prop: CardProp = null
 ## Явные руки из командной строки (--hands=ESR/RRE), иначе пусто.
@@ -169,6 +174,7 @@ var _base_fov := 46.0
 func _ready() -> void:
 	camera.look_at_from_position(camera_position, camera_target)
 	_base_fov = camera.fov
+	_board_pitch = camera.rotation.x
 	get_viewport().size_changed.connect(_fit_camera)
 	_fit_camera()
 	board.build(game.width, game.height)
@@ -176,7 +182,6 @@ func _ready() -> void:
 	glove_right.set_rest(Vector3(3.3, 1.25, -5.1), Vector3(0.3, -0.4, 0))
 	hud.new_round_requested.connect(new_round)
 	hud.promotion_chosen.connect(_on_promotion_chosen)
-	hud.hand_toggle_requested.connect(toggle_hand)
 	hud.card_chosen.connect(choose_card)
 	hud.action_confirmed.connect(confirm_card_action)
 	hud.action_cancelled.connect(cancel_card_mode)
@@ -296,10 +301,10 @@ func _show_game() -> void:
 
 func _update_info() -> void:
 	if not sandbox and match_state.vs_gloves():
-		hud.set_info("Против перчаток    ЛКМ · ход    H · карты    M · молоток    P · пепельница    Enter · подтвердить    Esc · отмена    R · новый матч    F2 · тесты")
+		hud.set_info("Против перчаток\nКарты — курсор вниз или H\nEnter — подтвердить · Esc — отмена\nR — новый матч · F2 — тесты")
 		return
 	if not sandbox:
-		hud.set_info("ЛКМ — фигура и клетка   H — мои карты   M — Молоток   P — Пепельница   Enter — подтвердить   ПКМ / Esc — отмена   R — новый матч   F2 — тестовые позиции")
+		hud.set_info("Карты — курсор вниз или H\nEnter — подтвердить · Esc — отмена\nR — новый матч · F2 — тесты")
 		return
 	var entry: Dictionary = TestPositions.LIST[position_index]
 	if position_index == 0:
@@ -371,6 +376,13 @@ func _start_match_round() -> void:
 		game.set_hammer_candidates(forced_hammer)
 	_show_game()
 	_refresh_match_ui()
+	_show_deal(game, match_state.drawn_counts.duplicate())
+
+
+func _show_deal(round_game: ChaosGame, counts: Array) -> void:
+	await get_tree().process_frame
+	if round_game == game and hud.visible and not overlay.is_open():
+		hud.deal_from(camera.unproject_position(archive.deck.top_center()), counts)
 
 
 ## F1: вернуться из тестовых позиций к отложенному матчу в том же состоянии.
@@ -534,6 +546,25 @@ func _match_key(keycode: int) -> bool:
 
 
 # --- Ввод --------------------------------------------------------------------------
+
+func _input(event: InputEvent) -> void:
+	var motion := event is InputEventMouseMotion
+	var click: bool = event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT
+	if not (motion or click) or not is_node_ready():
+		return
+	var edge := hud.in_hand_region(event.position, false)
+	var entering := edge and not _in_hand_edge
+	_in_hand_edge = edge
+	if not can_accept_input() or mode != Mode.NORMAL:
+		return
+	if _hover_hand and hand_open and motion and not hud.in_hand_region(event.position, true):
+		toggle_hand()
+	elif not hand_open and edge and (entering or click) and not game.hand(game.side_to_move).is_empty():
+		toggle_hand()
+		_hover_hand = hand_open
+		if click:
+			get_viewport().set_input_as_handled()
+
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -726,6 +757,7 @@ func _on_promotion_chosen(piece_type: int) -> void:
 func toggle_hand() -> void:
 	if not can_accept_input() or mode != Mode.NORMAL:
 		return
+	_hover_hand = false
 	hand_open = not hand_open
 	_refresh_hands()
 
@@ -1501,7 +1533,16 @@ func _refresh() -> void:
 
 
 func _refresh_hands() -> void:
-	hud.update_hands(game, game.side_to_move if hand_open else -1, can_accept_input() and mode == Mode.NORMAL)
+	archive.deck.fit_beside_board(board.files)
+	if hand_open != _looking_down:
+		_looking_down = hand_open
+		if _look_tween and _look_tween.is_valid():
+			_look_tween.kill()
+		_look_tween = camera.create_tween()
+		var pitch := _board_pitch - deg_to_rad(3.0) if hand_open else _board_pitch
+		_look_tween.tween_property(camera, "rotation:x", pitch, 0.20).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	hud.update_hands(game, game.side_to_move if hand_open else -1, can_accept_input() and mode == Mode.NORMAL,
+		sandbox or not match_state.vs_gloves())
 	_refresh_items()
 
 

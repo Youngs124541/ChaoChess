@@ -13,6 +13,7 @@ const TABLE_TOP := -0.08
 var rng := RandomNumberGenerator.new()
 ## Запасы предметов на краях стола: [игрок, перчатки].
 var trays: Array[ItemTray] = []
+var deck := ChaosDeck.new()
 
 
 func _ready() -> void:
@@ -21,6 +22,10 @@ func _ready() -> void:
 	_build_floor()
 	_build_back_wall()
 	_build_table_dressing()
+	deck.name = "ChaosDeck"
+	deck.position = Vector3(-5.59, TABLE_TOP + 0.04, 0.3)
+	deck.rotation.y = -0.07
+	add_child(deck)
 	for seat in 2:
 		var tray := ItemTray.new()
 		tray.name = "TrayPlayer" if seat == 0 else "TrayGloves"
