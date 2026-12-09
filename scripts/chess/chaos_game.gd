@@ -21,20 +21,50 @@ extends ChessGame
 ##   apply_item(kind, target, from, to, promo) — предмет + обычный ход одной
 ##                                 записью; «Пепельница» выбирает карту только здесь
 ##   frozen[color]              -> фигура color под «Молотком» (или NO_SQUARE)
+##
+## Этап 6А: карты разной редкости и временная геометрия поля.
+##   sidestep_moves(), apply_sidestep(id, from, to)        — «Боковой шаг» (весь ход)
+##   preview_barrier(id, sq), apply_barrier_card(id, sq, from, to, promo)
+##                                                         — «Барьер» + обычный ход
+##   preview_rift(id), apply_rift_card(id, from, to, promo) — «Раскол поля» + ход
+##   «Наручники» (Item.CUFFS): cuffed[color] — предметы color закрыты на его ход.
 
-enum Card { EXPAND, SHRINK, ROOK_STEP }
+enum Card { EXPAND, SHRINK, ROOK_STEP, SIDE_STEP, BARRIER, RIFT }
+## Редкость карты: цвет рамки, подпись и число ромбов на лице.
+enum Rarity { COMMON, RARE, EPIC }
 
 ## Почему карту нельзя сыграть сейчас.
 enum Block { NONE, GAME_OVER, NOT_IN_HAND, CHECK, LIMIT, MAX_WIDTH, MIN_WIDTH, EDGE_OCCUPIED,
-	NO_ROOK, NO_ROOK_STEP, NO_MOVE_AFTER, PREVIEW }
+	NO_ROOK, NO_ROOK_STEP, NO_MOVE_AFTER, PREVIEW, NO_PAWN_STEP, BARRIER_ACTIVE, RIFT_ACTIVE }
 
+## Пул стандартной раздачи (до проверки баланса новых карт — прежний).
 const CARD_KINDS := [Card.EXPAND, Card.SHRINK, Card.ROOK_STEP]
-enum Item { HAMMER, ASHTRAY }
+## Все играбельные карты (тестовые позиции F2 и явные руки).
+const ALL_CARDS := [Card.EXPAND, Card.SHRINK, Card.ROOK_STEP, Card.SIDE_STEP, Card.BARRIER, Card.RIFT]
+const CARD_RARITY := {
+	Card.EXPAND: Rarity.EPIC,
+	Card.SHRINK: Rarity.EPIC,
+	Card.ROOK_STEP: Rarity.COMMON,
+	Card.SIDE_STEP: Rarity.COMMON,
+	Card.BARRIER: Rarity.RARE,
+	Card.RIFT: Rarity.EPIC,
+}
+const RARITY_NAMES := {
+	Rarity.COMMON: "Обычная",
+	Rarity.RARE: "Редкая",
+	Rarity.EPIC: "Эпическая",
+}
+## Сколько полуходов действуют эффекты карт, включая ход владельца.
+const BARRIER_PLIES := 2  # ход владельца + ответ соперника
+const RIFT_PLIES := 3     # ход владельца + ответ + следующий ход владельца
+
+enum Item { HAMMER, ASHTRAY, CUFFS }
 
 ## Почему предмет нельзя использовать сейчас.
-enum ItemBlock { NONE, GAME_OVER, PREVIEW, NONE_LEFT, CHECK, NO_TARGETS, EMPTY_HAND, NO_MOVE_AFTER }
+enum ItemBlock { NONE, GAME_OVER, PREVIEW, NONE_LEFT, CHECK, NO_TARGETS, EMPTY_HAND, NO_MOVE_AFTER,
+	CUFFED, NO_ENEMY_ITEMS }
 
-const ITEM_KINDS := [Item.HAMMER, Item.ASHTRAY]
+const ITEM_KINDS := [Item.HAMMER, Item.ASHTRAY, Item.CUFFS]
 ## Копий каждого предмета у каждого игрока в начале обычного раунда.
 const START_ITEMS := 2
 ## Сколько разных вражеских фигур предлагает «Молоток».
@@ -43,10 +73,12 @@ const HAMMER_OFFER := 3
 const ITEM_NAMES := {
 	Item.HAMMER: "Молоток",
 	Item.ASHTRAY: "Пепельница",
+	Item.CUFFS: "Наручники",
 }
 const ITEM_TEXT := {
 	Item.HAMMER: "Фигура врага пропустит его следующий ход. Затем ваш ход.",
 	Item.ASHTRAY: "Сжигает случайную карту из руки врага. Затем ваш ход.",
+	Item.CUFFS: "Враг не сможет применять предметы в свой следующий ход. Затем ваш ход.",
 }
 
 const HAND_SIZE := 3
@@ -57,11 +89,26 @@ const CARD_NAMES := {
 	Card.EXPAND: "Расширение",
 	Card.SHRINK: "Сжатие",
 	Card.ROOK_STEP: "Косой шаг",
+	Card.SIDE_STEP: "Боковой шаг",
+	Card.BARRIER: "Барьер",
+	Card.RIFT: "Раскол поля",
 }
 const CARD_TEXT := {
 	Card.EXPAND: "Добавляет пустую вертикаль слева и справа (6→8→10). Затем обычный ход.",
 	Card.SHRINK: "Убирает крайние вертикали, если обе целиком пусты (10→8→6). Затем обычный ход.",
 	Card.ROOK_STEP: "Своя ладья шагает на соседнюю пустую клетку по диагонали. Это весь ход.",
+	Card.SIDE_STEP: "Своя пешка сдвигается на пустую клетку влево или вправо. Это весь ход.",
+	Card.BARRIER: "Пустая клетка становится преградой до конца ответа врага. Затем обычный ход.",
+	Card.RIFT: "Щель между 4-й и 5-й горизонталями: её не пересечь и не пробить. Затем обычный ход.",
+}
+## Короткое правило для увеличенной карты и подсказок (одна строка).
+const CARD_SHORT := {
+	Card.EXPAND: "+1 вертикаль с каждой стороны, затем ход",
+	Card.SHRINK: "−1 пустая вертикаль с каждой стороны, затем ход",
+	Card.ROOK_STEP: "ладья — шаг по диагонали",
+	Card.SIDE_STEP: "пешка — шаг вбок",
+	Card.BARRIER: "преграда на клетке, затем ход",
+	Card.RIFT: "щель посреди доски, затем ход",
 }
 
 ## Руки: [белые, чёрные], каждая — массив {"id": int, "kind": Card}.
@@ -73,8 +120,12 @@ var is_preview := false
 var _public_repetition_keys := false
 var _next_card_id := 1
 
-## Запас предметов: [белые, чёрные], каждый — [молотков, пепельниц].
-var items := [[0, 0], [0, 0]]
+## Запас предметов: [белые, чёрные], каждый — [молотков, пепельниц, наручников].
+var items := [[0, 0, 0], [0, 0, 0]]
+## Виды предметов, выданные в этом раунде (панель показывает только их).
+var dealt_items := [Item.HAMMER, Item.ASHTRAY]
+## «Наручники»: сколько ещё ходов стороны её предметы закрыты (0 или 1).
+var cuffed := [0, 0]
 ## Фигура под «Молотком» по цвету владельца (внутренние координаты).
 var frozen: Array[Vector2i] = [ChessMove.NO_SQUARE, ChessMove.NO_SQUARE]
 ## Выбор карты для «Пепельницы» отделён от просмотра целей «Молотка».
@@ -97,19 +148,32 @@ func _init() -> void:
 func setup(fen: String, white_kinds: Array, black_kinds: Array, stock: Array = []) -> bool:
 	hands = [_make_hand(white_kinds), _make_hand(black_kinds)]
 	used = [0, 0]
-	items = [[0, 0], [0, 0]]
+	items = [[0, 0, 0], [0, 0, 0]]
 	for c in mini(stock.size(), 2):
-		for k in mini(stock[c].size(), 2):
+		for k in mini(stock[c].size(), ITEM_KINDS.size()):
 			items[c][k] = int(stock[c][k])
+	dealt_items = [Item.HAMMER, Item.ASHTRAY]
+	if items[WHITE][Item.CUFFS] > 0 or items[BLACK][Item.CUFFS] > 0:
+		dealt_items.append(Item.CUFFS)
 	return load_fen(fen)
 
 
+## Обычный раунд: 2 «Молотка» и 2 «Пепельницы» (пул предметов прежний).
 static func full_stock() -> Array:
-	return [[START_ITEMS, START_ITEMS], [START_ITEMS, START_ITEMS]]
+	return [[START_ITEMS, START_ITEMS, 0], [START_ITEMS, START_ITEMS, 0]]
+
+
+## Тестовая раздача (F2, этап 6А): плюс одни «Наручники» у каждого.
+const TEST_STOCK := [[START_ITEMS, START_ITEMS, 1], [START_ITEMS, START_ITEMS, 1]]
+
+
+static func test_stock() -> Array:
+	return TEST_STOCK.duplicate(true)
 
 
 func load_fen(fen: String) -> bool:
 	frozen = [ChessMove.NO_SQUARE, ChessMove.NO_SQUARE]
+	cuffed = [0, 0]
 	_hammer_offer = {}
 	return super.load_fen(fen)
 
@@ -228,6 +292,19 @@ func kind_status(kind: int) -> Dictionary:
 				return _status(Block.NO_ROOK)
 			if rook_step_moves().is_empty():
 				return _status(Block.NO_ROOK_STEP)
+		Card.SIDE_STEP:
+			if sidestep_moves().is_empty():
+				return _status(Block.NO_PAWN_STEP)
+		Card.BARRIER:
+			if has_barrier():
+				return _status(Block.BARRIER_ACTIVE)
+			if not _barrier_possible():
+				return _status(Block.NO_MOVE_AFTER)
+		Card.RIFT:
+			if has_rift():
+				return _status(Block.RIFT_ACTIVE)
+			if _make_effect_preview(ChessMove.NO_SQUARE, true)._legal.is_empty():
+				return _status(Block.NO_MOVE_AFTER)
 	return _status(Block.NONE)
 
 
@@ -246,6 +323,9 @@ static func block_text(st: Dictionary) -> String:
 		Block.NO_ROOK_STEP: return "Ни одна ладья не может шагнуть по диагонали"
 		Block.NO_MOVE_AFTER: return "После изменения поля нет легального хода"
 		Block.PREVIEW: return "Идёт просмотр"
+		Block.NO_PAWN_STEP: return "Ни одна пешка не может шагнуть вбок"
+		Block.BARRIER_ACTIVE: return "Барьер уже стоит на поле"
+		Block.RIFT_ACTIVE: return "Раскол уже открыт"
 	return ""
 
 
@@ -325,13 +405,13 @@ func rook_step_moves() -> Array[ChessMove]:
 			continue
 		for d in BISHOP_DIRS:
 			var to: Vector2i = from + d
-			if not in_bounds(to) or piece_at(to) != EMPTY:
+			if not in_bounds(to) or piece_at(to) != EMPTY or is_barrier(to) or (has_rift() and crosses_rift(from, to)):
 				continue
 			var b := board.duplicate()
 			b[from.y * width + from.x] = EMPTY
 			b[to.y * width + to.x] = rook
 			var k := king_square(us, b)
-			if k != ChessMove.NO_SQUARE and _attacked(b, k, 1 - us):
+			if k != ChessMove.NO_SQUARE and _attacked_after(b, k, 1 - us):
 				continue
 			var m := _new_move(from, to, rook)
 			m.flag = ChessMove.Flag.ROOK_STEP
@@ -365,6 +445,195 @@ func apply_rook_step(id: int, from: Vector2i, to: Vector2i) -> bool:
 	return false
 
 
+# --- «Боковой шаг», «Барьер», «Раскол поля» (этап 6А) --------------------------------
+
+## Все допустимые боковые шаги пешек стороны, чья очередь: соседняя пустая
+## клетка слева или справа (не преграда), после шага свой король в
+## безопасности с учётом истечения эффектов. Скованная «Молотком» пешка не ходит.
+func sidestep_moves() -> Array[ChessMove]:
+	var out: Array[ChessMove] = []
+	var us := side_to_move
+	var pawn := PAWN if us == WHITE else -PAWN
+	for i in board.size():
+		if board[i] != pawn:
+			continue
+		var from := Vector2i(i % width, i / width)
+		if from == frozen[us]:
+			continue
+		for dx in [-1, 1]:
+			var to := from + Vector2i(dx, 0)
+			if not in_bounds(to) or piece_at(to) != EMPTY or is_barrier(to):
+				continue
+			var b := board.duplicate()
+			b[from.y * width + from.x] = EMPTY
+			b[to.y * width + to.x] = pawn
+			var k := king_square(us, b)
+			if k != ChessMove.NO_SQUARE and _attacked_after(b, k, 1 - us):
+				continue
+			var m := _new_move(from, to, pawn)
+			m.flag = ChessMove.Flag.SIDE_STEP
+			out.append(m)
+	return out
+
+
+func sidestep_targets(from: Vector2i) -> Array[ChessMove]:
+	var out: Array[ChessMove] = []
+	for m in sidestep_moves():
+		if m.from == from:
+			out.append(m)
+	return out
+
+
+## «Боковой шаг» — весь ход: обычный _make (ход пешкой: счётчик 50 ходов
+## сбрасывается, поле прохода исчезает).
+func apply_sidestep(id: int, from: Vector2i, to: Vector2i) -> bool:
+	if card_kind(side_to_move, id) != Card.SIDE_STEP or not card_status(id).ok:
+		return false
+	for m in sidestep_moves():
+		if m.from == from and m.to == to:
+			_apply_card_move(id, m)
+			return true
+	return false
+
+
+## Копия партии с новым эффектом (преграда на bar и/или раскол), без учёта
+## позиции и без результата. Её ходы — продолжения, из которых выбирает игрок.
+func _make_effect_preview(bar: Vector2i, rift: bool) -> ChaosGame:
+	var g: ChaosGame = duplicate_game()
+	g.is_preview = true
+	g.history = history.duplicate()
+	if bar != ChessMove.NO_SQUARE:
+		g.barrier = bar
+		g.barrier_left = BARRIER_PLIES
+	if rift:
+		g.rift_left = RIFT_PLIES
+	g.result = Result.ONGOING
+	g.winner = -1
+	g._legal = g._generate_legal()
+	return g
+
+
+## Пустые клетки, на которые можно поставить преграду (без проверки ходов).
+func barrier_squares() -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	for i in board.size():
+		if board[i] == EMPTY:
+			out.append(Vector2i(i % width, i / width))
+	return out
+
+
+## Клетка подходит для «Барьера»: пустая и после постановки есть обычный ход.
+func barrier_square_ok(sq: Vector2i) -> bool:
+	if not in_bounds(sq) or piece_at(sq) != EMPTY:
+		return false
+	return not _make_effect_preview(sq, false)._legal.is_empty()
+
+
+## Хватит ли места для «Барьера»: преграда лишь убирает ходы через свою
+## клетку, поэтому достаточно найти обычный ход и пустую клетку вне его пути.
+func _barrier_possible() -> bool:
+	for m in _legal:
+		var path := _move_path(m)
+		for i in board.size():
+			if board[i] == EMPTY and Vector2i(i % width, i / width) not in path:
+				return true
+	return false
+
+
+## Клетки, через которые проходит ход (включая конечную; для рокировки —
+## путь короля и ладьи). Конь перепрыгивает: только конечная клетка.
+func _move_path(m: ChessMove) -> Array[Vector2i]:
+	var out: Array[Vector2i] = [m.to]
+	if absi(m.piece) != KNIGHT:
+		var d := Vector2i(signi(m.to.x - m.from.x), signi(m.to.y - m.from.y))
+		var s := m.from + d
+		while s != m.to and in_bounds(s):
+			out.append(s)
+			s += d
+	if m.is_castle():
+		var d2 := Vector2i(signi(m.rook_to.x - m.rook_from.x), 0)
+		var s2 := m.rook_from + d2
+		while s2 != m.rook_to + d2 and in_bounds(s2):
+			out.append(s2)
+			s2 += d2
+	return out
+
+
+func preview_barrier(id: int, sq: Vector2i) -> ChaosGame:
+	if card_kind(side_to_move, id) != Card.BARRIER or not card_status(id).ok:
+		return null
+	if not in_bounds(sq) or piece_at(sq) != EMPTY:
+		return null
+	return _make_effect_preview(sq, false)
+
+
+func preview_rift(id: int) -> ChaosGame:
+	if card_kind(side_to_move, id) != Card.RIFT or not card_status(id).ok:
+		return null
+	return _make_effect_preview(ChessMove.NO_SQUARE, true)
+
+
+## «Барьер» на sq и обычный ход from→to (ход выбран на копии с преградой).
+func apply_barrier_card(id: int, sq: Vector2i, from: Vector2i, to: Vector2i, promotion := 0) -> bool:
+	var pv := preview_barrier(id, sq)
+	if pv == null:
+		return false
+	var m := pv.find_move(from, to, promotion)
+	if m == null:
+		return false
+	barrier = sq
+	barrier_left = BARRIER_PLIES
+	m.effect_square = sq
+	m.effect_square_name = square_name(sq)
+	_apply_card_move(id, m)
+	return true
+
+
+## «Раскол поля» и обычный ход from→to (ход выбран на копии с расколом).
+func apply_rift_card(id: int, from: Vector2i, to: Vector2i, promotion := 0) -> bool:
+	var pv := preview_rift(id)
+	if pv == null:
+		return false
+	var m := pv.find_move(from, to, promotion)
+	if m == null:
+		return false
+	rift_left = RIFT_PLIES
+	_apply_card_move(id, m)
+	return true
+
+
+## Общий хвост действия с картой без смены ширины: ход, списание карты,
+## одна запись в историю, один пересчёт позиции и результата.
+func _apply_card_move(id: int, m: ChessMove) -> void:
+	var mover := side_to_move
+	var kind := card_kind(mover, id)
+	_make(m)
+	m.card_kind = kind
+	m.card_id = id
+	m.width_before = width
+	m.width_after = width
+	_spend(mover, id)
+	_record(m)
+	_after_position_changed()
+
+
+## Эффекты, действующие сейчас (для интерфейса и проверок).
+func active_effects() -> Array:
+	var out := []
+	if has_barrier():
+		out.append({"kind": Card.BARRIER, "square": barrier, "left": barrier_left})
+	if has_rift():
+		out.append({"kind": Card.RIFT, "left": rift_left})
+	for c in [WHITE, BLACK]:
+		if cuffed[c] > 0:
+			out.append({"kind": -1, "item": Item.CUFFS, "color": c, "left": cuffed[c]})
+	return out
+
+
+static func rarity_of(kind: int) -> int:
+	return CARD_RARITY.get(kind, Rarity.COMMON)
+
+
 func _spend(color: int, id: int) -> void:
 	for i in hands[color].size():
 		if hands[color][i].id == id:
@@ -391,11 +660,17 @@ func item_status(kind: int) -> Dictionary:
 		return _item_status(ItemBlock.PREVIEW)
 	if is_over():
 		return _item_status(ItemBlock.GAME_OVER)
+	if cuffed[side_to_move] > 0:
+		return _item_status(ItemBlock.CUFFED)
 	if items[side_to_move][kind] <= 0:
 		return _item_status(ItemBlock.NONE_LEFT)
 	if is_in_check(side_to_move):
 		return _item_status(ItemBlock.CHECK)
 	match kind:
+		Item.CUFFS:
+			var them: Array = items[1 - side_to_move]
+			if them[Item.HAMMER] + them[Item.ASHTRAY] + them[Item.CUFFS] <= 0:
+				return _item_status(ItemBlock.NO_ENEMY_ITEMS)
 		Item.HAMMER:
 			if hammer_pool().is_empty():
 				return _item_status(ItemBlock.NO_TARGETS)
@@ -417,6 +692,8 @@ static func item_block_text(st: Dictionary) -> String:
 		ItemBlock.NO_TARGETS: return "У врага нет фигур, кроме короля"
 		ItemBlock.EMPTY_HAND: return "У врага нет карт в руке"
 		ItemBlock.NO_MOVE_AFTER: return "После предмета нечем сделать обычный ход"
+		ItemBlock.CUFFED: return "Наручники: предметы закрыты на этот ход"
+		ItemBlock.NO_ENEMY_ITEMS: return "У врага не осталось предметов"
 	return ""
 
 
@@ -489,7 +766,10 @@ func apply_item(kind: int, target: Vector2i, from: Vector2i, to: Vector2i, promo
 	_make(m)
 	items[mover][kind] -= 1
 	m.item_kind = kind
-	if kind == Item.HAMMER:
+	if kind == Item.CUFFS:
+		# Предметы соперника закрыты на его следующий ход.
+		cuffed[them] = 1
+	elif kind == Item.HAMMER:
 		m.item_target = target
 		m.item_target_name = square_name(target)
 		m.item_target_piece = target_piece
@@ -512,6 +792,8 @@ func _make(m: ChessMove) -> void:
 	var mover := color_of(m.piece)
 	super._make(m)
 	frozen[mover] = ChessMove.NO_SQUARE
+	# Ход скованной стороны завершён — наручники снимаются.
+	cuffed[mover] = 0
 	if m.captured != 0 and m.capture_square == frozen[1 - mover]:
 		frozen[1 - mover] = ChessMove.NO_SQUARE
 
@@ -550,6 +832,8 @@ func is_frozen(sq: Vector2i) -> bool:
 func _key_extra() -> String:
 	var public_key := "|%d/%d|%d/%d|%s/%s|%s/%s" % [hands[WHITE].size(), hands[BLACK].size(), used[WHITE], used[BLACK],
 		str(items[WHITE]), str(items[BLACK]), square_name(frozen[WHITE]), square_name(frozen[BLACK])]
+	if cuffed[WHITE] > 0 or cuffed[BLACK] > 0:
+		public_key += "|c%d/%d" % [cuffed[WHITE], cuffed[BLACK]]
 	if _public_repetition_keys:
 		return public_key
 	return public_key + PRIVATE_HAND_SEPARATOR + ("%s/%s" % [str(hand_kinds(WHITE)), str(hand_kinds(BLACK))])
@@ -574,6 +858,8 @@ func _copy_extra(g: ChessGame) -> void:
 	c._public_repetition_keys = _public_repetition_keys
 	c._next_card_id = _next_card_id
 	c.items = [items[0].duplicate(), items[1].duplicate()]
+	c.dealt_items = dealt_items.duplicate()
+	c.cuffed = cuffed.duplicate()
 	c.frozen = frozen.duplicate()
 	c._hammer_offer = _hammer_offer.duplicate(true)
 	c.item_rng.seed = item_rng.seed

@@ -4,6 +4,10 @@ extends Node3D
 ## дальнего края стола; во время хода ею управляет Tween из main.gd.
 ## Начало координат — точка хвата между пальцами.
 
+## Позы пальцев: OPEN — раскрытая ладонь, FIST — кулак (удар), POINT —
+## указательный палец к цели, SHOW — ладонь вверх с предметом.
+enum Pose { OPEN, FIST, POINT, SHOW }
+
 @export var is_left := false
 @export var bob_amplitude := 0.08  ## м
 @export var bob_speed := 1.7       ## рад/с
@@ -20,6 +24,8 @@ var _fingers: Array[Node3D] = []
 var _thumb: Node3D
 var _hand: Node3D
 var _glow: OmniLight3D
+var _shackle: Node3D
+var pose := Pose.OPEN
 
 
 func _ready() -> void:
@@ -53,6 +59,57 @@ func set_grip(amount: float) -> void:
 		_fingers[i].rotation.x = lerpf(0.15, 1.25, amount)
 	if _thumb:
 		_thumb.rotation.y = lerpf(0.9, 0.25, amount) * (1.0 if is_left else -1.0)
+
+
+func set_pose(p: int) -> void:
+	pose = p
+	match p:
+		Pose.FIST:
+			set_grip(1.0)
+		Pose.POINT:
+			set_grip(1.0)
+			# Внешний палец выпрямлен и указывает вперёд.
+			var tip := _fingers[0] if is_left else _fingers[_fingers.size() - 1]
+			tip.rotation.x = -0.05
+		Pose.SHOW:
+			set_grip(0.35)
+		_:
+			set_grip(0.0)
+
+
+## Браслет «Наручников» на манжете (цепь между перчатками рисует main).
+func set_cuffed(on: bool) -> void:
+	if on and _shackle == null:
+		_shackle = Node3D.new()
+		_shackle.name = "Shackle"
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = Color(0.55, 0.5, 0.42)
+		mat.metallic = 0.85
+		mat.roughness = 0.35
+		var ring := MeshInstance3D.new()
+		var tm := TorusMesh.new()
+		tm.inner_radius = 0.34
+		tm.outer_radius = 0.43
+		ring.mesh = tm
+		ring.material_override = mat
+		ring.rotation.x = PI / 2.0
+		_shackle.add_child(ring)
+		_shackle.position = Vector3(0, 0.02, -0.5)
+		_hand.add_child(_shackle)
+	elif not on and _shackle != null:
+		_shackle.queue_free()
+		_shackle = null
+
+
+func is_cuffed() -> bool:
+	return _shackle != null
+
+
+## Мировая точка запястья (сюда крепится цепь «Наручников»).
+func wrist_position() -> Vector3:
+	if _hand == null:
+		return global_position
+	return _hand.to_global(Vector3(0, -0.15, -0.5))
 
 
 func set_thinking(on: bool) -> void:

@@ -10,16 +10,94 @@ var kind := -1
 static func make(p_kind: int) -> ItemProp:
 	var p := ItemProp.new()
 	p.kind = p_kind
-	p.name = "Hammer" if p_kind == ChaosGame.Item.HAMMER else "Ashtray"
+	p.name = {ChaosGame.Item.HAMMER: "Hammer", ChaosGame.Item.ASHTRAY: "Ashtray", ChaosGame.Item.CUFFS: "Cuffs"}.get(p_kind, "Item")
 	p._build()
 	return p
 
 
 func _build() -> void:
-	if kind == ChaosGame.Item.HAMMER:
-		_build_hammer()
-	else:
-		_build_ashtray()
+	match kind:
+		ChaosGame.Item.HAMMER: _build_hammer()
+		ChaosGame.Item.CUFFS: _build_cuffs()
+		_: _build_ashtray()
+
+
+static func _iron() -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(0.78, 0.64, 0.4)
+	m.metallic = 0.35
+	m.roughness = 0.3
+	m.rim_enabled = true
+	m.rim = 0.4
+	m.emission_enabled = true
+	m.emission = Color(0.5, 0.36, 0.16)
+	m.emission_energy_multiplier = 0.25
+	return m
+
+
+static func _link(r: float, t: float) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = r - t
+	tm.outer_radius = r
+	tm.rings = 16
+	tm.ring_segments = 8
+	mi.mesh = tm
+	return mi
+
+
+## «Наручники»: два потемневших латунных браслета на короткой цепи.
+func _build_cuffs() -> void:
+	var iron := _iron()
+	for side in [-1.0, 1.0]:
+		var cuff := _link(0.24, 0.07)
+		cuff.material_override = iron
+		cuff.position = Vector3(side * 0.36, 0.0, 0)
+		cuff.rotation.x = PI / 2.0
+		add_child(cuff)
+		var lock := MeshInstance3D.new()
+		var lm := BoxMesh.new()
+		lm.size = Vector3(0.12, 0.1, 0.14)
+		lock.mesh = lm
+		lock.material_override = iron
+		lock.position = Vector3(side * 0.13, 0.0, 0)
+		add_child(lock)
+	for i in 2:
+		var l := _link(0.06, 0.022)
+		l.material_override = iron
+		l.position = Vector3(-0.035 + i * 0.07, 0.0, 0)
+		l.rotation = Vector3(PI / 2.0 if i % 2 == 0 else 0.0, 0, 0)
+		add_child(l)
+
+
+## Цепь между запястьями перчаток. Звенья раскладываются stretch_chain.
+static func make_chain() -> Node3D:
+	var root := Node3D.new()
+	root.name = "GloveChain"
+	var iron := _iron()
+	for i in 26:
+		var l := _link(0.12, 0.035)
+		l.material_override = iron
+		l.name = "Link%d" % i
+		root.add_child(l)
+	return root
+
+
+## Раскладывает звенья цепи между точками a и b с провисом.
+static func stretch_chain(chain: Node3D, a: Vector3, b: Vector3) -> void:
+	var n := chain.get_child_count()
+	var d := (b - a)
+	# Длинная цепь между перчатками провисает ниже их запястий — её видно
+	# над дальним краем доски, а не за верхней панелью.
+	var sag := clampf(d.length() * 0.24, 0.3, 1.6)
+	for i in n:
+		var t := (i + 0.5) / n
+		var link := chain.get_child(i) as Node3D
+		link.position = a.lerp(b, t) - Vector3(0, sin(t * PI) * sag, 0)
+		var tangent := (b - a).normalized()
+		link.basis = Basis.looking_at(tangent if tangent.length() > 0.01 else Vector3.FORWARD, Vector3.UP)
+		link.rotate_object_local(Vector3.FORWARD, PI / 2.0 if i % 2 == 0 else 0.0)
+		link.rotate_object_local(Vector3.RIGHT, PI / 2.0)
 
 
 func _build_hammer() -> void:

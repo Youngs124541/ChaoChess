@@ -66,6 +66,24 @@ var position_counts := {}
 
 var _legal: Array[ChessMove] = []
 
+## Временная геометрия поля (этап 6А). Счётчики — сколько ещё полуходов
+## эффект действует, включая текущий; 0 — эффекта нет. Эффект истекает в
+## конце полухода, на котором счётчик доходит до нуля (_tick_effects).
+##   barrier — пустая клетка-преграда: на неё нельзя встать, ладья, слон и
+##             ферзь не ходят и не бьют сквозь неё (конь перепрыгивает).
+##   rift    — раскол между 4-й и 5-й горизонталями: ни одна фигура не
+##             пересекает его, атаки через него прекращаются.
+var barrier := ChessMove.NO_SQUARE
+var barrier_left := 0
+var rift_left := 0
+## Раскол проходит между горизонталями RIFT_RANK (y = 3) и RIFT_RANK + 1 (y = 4).
+const RIFT_RANK := 4
+## true — атаки считаются по геометрии, которая останется после текущего
+## полухода (проверка безопасности короля с учётом истечения эффектов).
+var _probe_after := false
+var _gen_bar := ChessMove.NO_SQUARE
+var _gen_rift := false
+
 
 func _init() -> void:
 	reset()
@@ -117,6 +135,9 @@ func load_fen(fen: String) -> bool:
 		return false
 	width = new_width
 	board = new_board
+	barrier = ChessMove.NO_SQUARE
+	barrier_left = 0
+	rift_left = 0
 	side_to_move = WHITE if parts[1] == "w" else BLACK
 	castling_rights = 0
 	if parts[2] != "-":
@@ -260,6 +281,11 @@ func _resize_board(new_width: int) -> void:
 		ep_square = Vector2i(ep_square.x + delta, ep_square.y)
 		if ep_square.x < 0 or ep_square.x >= new_width:
 			ep_square = ChessMove.NO_SQUARE
+	if barrier != ChessMove.NO_SQUARE:
+		barrier = Vector2i(barrier.x + delta, barrier.y)
+		if barrier.x < 0 or barrier.x >= new_width:
+			barrier = ChessMove.NO_SQUARE
+			barrier_left = 0
 	width = new_width
 	board = nb
 
@@ -368,7 +394,62 @@ func position_key() -> String:
 			if m.flag == ChessMove.Flag.EN_PASSANT:
 				ep = square_name(ep_square)
 				break
-	return "%d|%s|%d|%d|%s%s" % [width, str(board), side_to_move, castling_rights, ep, _key_extra()]
+	return "%d|%s|%d|%d|%s%s%s" % [width, str(board), side_to_move, castling_rights, ep, _geometry_key(), _key_extra()]
+
+
+## Действующая геометрия входит в ключ повторения: клетка и остаток
+## «Барьера», остаток «Раскола». Без эффектов ключ прежний.
+func _geometry_key() -> String:
+	if barrier_left <= 0 and rift_left <= 0:
+		return ""
+	return "|g:%s:%d:%d" % [square_name(barrier) if barrier_left > 0 else "-", barrier_left, rift_left]
+
+
+# --- Временная геометрия (этап 6А) -------------------------------------------------
+
+func has_barrier() -> bool:
+	return barrier_left > 0 and barrier != ChessMove.NO_SQUARE
+
+
+func is_barrier(sq: Vector2i) -> bool:
+	return barrier_left > 0 and sq == barrier
+
+
+func has_rift() -> bool:
+	return rift_left > 0
+
+
+## Пересекает ли путь между соседними (или любыми) клетками линию раскола.
+static func crosses_rift(a: Vector2i, b: Vector2i) -> bool:
+	return (a.y < RIFT_RANK) != (b.y < RIFT_RANK)
+
+
+## Преграда по текущей геометрии (или по геометрии после хода при _probe_after).
+func _active_barrier() -> Vector2i:
+	return barrier if barrier_left > (1 if _probe_after else 0) else ChessMove.NO_SQUARE
+
+
+func _active_rift() -> bool:
+	return rift_left > (1 if _probe_after else 0)
+
+
+## Конец полухода: истекают эффекты, у которых это был последний полуход.
+func _tick_effects() -> void:
+	if barrier_left > 0:
+		barrier_left -= 1
+		if barrier_left == 0:
+			barrier = ChessMove.NO_SQUARE
+	if rift_left > 0:
+		rift_left -= 1
+
+
+## Атакована ли клетка после завершения текущего полухода (эффекты,
+## истекающие этим полуходом, уже не действуют).
+func _attacked_after(b: PackedInt32Array, sq: Vector2i, by: int) -> bool:
+	_probe_after = true
+	var r := _attacked(b, sq, by)
+	_probe_after = false
+	return r
 
 
 ## Дополнение ключа позиции в подклассах (руки и активации карт).
@@ -391,6 +472,9 @@ func duplicate_game() -> ChessGame:
 	g.history = history.duplicate()
 	g.position_counts = position_counts.duplicate()
 	g._legal = _legal.duplicate()
+	g.barrier = barrier
+	g.barrier_left = barrier_left
+	g.rift_left = rift_left
 	_copy_extra(g)
 	return g
 
@@ -424,6 +508,9 @@ func _clone_light() -> ChessGame:
 	g.side_to_move = side_to_move
 	g.castling_rights = castling_rights
 	g.ep_square = ep_square
+	g.barrier = barrier
+	g.barrier_left = barrier_left
+	g.rift_left = rift_left
 	return g
 
 
@@ -570,6 +657,7 @@ func _make(m: ChessMove) -> void:
 	if side_to_move == BLACK:
 		fullmove_number += 1
 	side_to_move = 1 - side_to_move
+	_tick_effects()
 
 
 func _generate_legal() -> Array[ChessMove]:
@@ -584,7 +672,8 @@ func _generate_legal() -> Array[ChessMove]:
 			b[m.capture_square.y * width + m.capture_square.x] = EMPTY
 		b[m.to.y * width + m.to.x] = m.piece
 		var k: Vector2i = m.to if absi(m.piece) == KING else king_square(us, b)
-		if k == ChessMove.NO_SQUARE or not _attacked(b, k, 1 - us):
+		# Безопасность короля — по геометрии, которая будет в ход соперника.
+		if k == ChessMove.NO_SQUARE or not _attacked_after(b, k, 1 - us):
 			out.append(m)
 	return out
 
@@ -592,6 +681,8 @@ func _generate_legal() -> Array[ChessMove]:
 func _generate_pseudo(us: int) -> Array[ChessMove]:
 	var out: Array[ChessMove] = []
 	var sign := 1 if us == WHITE else -1
+	_gen_bar = _active_barrier()
+	_gen_rift = _active_rift()
 	for i in board.size():
 		var p := board[i]
 		if p == EMPTY or color_of(p) != us:
@@ -628,8 +719,13 @@ func _new_move(from: Vector2i, to: Vector2i, p: int, captured := 0) -> ChessMove
 	return m
 
 
+## Ход from→to запрещён геометрией: клетка-преграда или пересечение раскола.
+func _geo_blocked(from: Vector2i, to: Vector2i) -> bool:
+	return to == _gen_bar or (_gen_rift and crosses_rift(from, to))
+
+
 func _add_step(from: Vector2i, to: Vector2i, p: int, out: Array[ChessMove]) -> void:
-	if not in_bounds(to):
+	if not in_bounds(to) or _geo_blocked(from, to):
 		return
 	var t := piece_at(to)
 	if t == EMPTY:
@@ -642,6 +738,8 @@ func _slide(from: Vector2i, p: int, dirs: Array, out: Array[ChessMove]) -> void:
 	for d in dirs:
 		var to: Vector2i = from + d
 		while in_bounds(to):
+			if _geo_blocked(to - d, to):
+				break
 			var t := piece_at(to)
 			if t == EMPTY:
 				out.append(_new_move(from, to, p))
@@ -656,16 +754,16 @@ func _pawn_moves(from: Vector2i, p: int, sign: int, out: Array[ChessMove]) -> vo
 	var start_rank := 1 if sign > 0 else height - 2
 	var last_rank := height - 1 if sign > 0 else 0
 	var one := from + Vector2i(0, sign)
-	if in_bounds(one) and piece_at(one) == EMPTY:
+	if in_bounds(one) and piece_at(one) == EMPTY and not _geo_blocked(from, one):
 		_add_pawn_move(_new_move(from, one, p), last_rank, out)
 		var two := from + Vector2i(0, 2 * sign)
-		if from.y == start_rank and piece_at(two) == EMPTY:
+		if from.y == start_rank and piece_at(two) == EMPTY and not _geo_blocked(one, two):
 			var m := _new_move(from, two, p)
 			m.flag = ChessMove.Flag.DOUBLE_PUSH
 			out.append(m)
 	for dx in [-1, 1]:
 		var to := from + Vector2i(dx, sign)
-		if not in_bounds(to):
+		if not in_bounds(to) or _geo_blocked(from, to):
 			continue
 		var t := piece_at(to)
 		if t != EMPTY and color_of(t) != color_of(p) and absi(t) != KING:
@@ -707,7 +805,7 @@ func _castle_moves(from: Vector2i, p: int, us: int, out: Array[ChessMove]) -> vo
 	if can_k:
 		var ok := true
 		for x in range(from.x + 1, rook_k.x):
-			if piece_at(Vector2i(x, rank)) != EMPTY:
+			if piece_at(Vector2i(x, rank)) != EMPTY or Vector2i(x, rank) == _gen_bar:
 				ok = false
 		# Король не может проходить через атакованное поле или вставать на него.
 		for x in [from.x + 1, from.x + 2]:
@@ -722,7 +820,7 @@ func _castle_moves(from: Vector2i, p: int, us: int, out: Array[ChessMove]) -> vo
 	if can_q:
 		var ok := true
 		for x in range(rook_q.x + 1, from.x):
-			if piece_at(Vector2i(x, rank)) != EMPTY:
+			if piece_at(Vector2i(x, rank)) != EMPTY or Vector2i(x, rank) == _gen_bar:
 				ok = false
 		for x in [from.x - 1, from.x - 2]:
 			if _attacked(board, Vector2i(x, rank), them):
@@ -738,22 +836,26 @@ func _castle_moves(from: Vector2i, p: int, us: int, out: Array[ChessMove]) -> vo
 func _attacked(b: PackedInt32Array, sq: Vector2i, by: int) -> bool:
 	var w := width
 	var sign := 1 if by == WHITE else -1
+	var bar := _active_barrier()
+	var rift := _active_rift()
 	# Пешки: белая пешка бьёт вверх, значит стоит на ряд ниже клетки.
 	for dx in [-1, 1]:
 		var s := sq + Vector2i(dx, -sign)
-		if in_bounds(s) and b[s.y * w + s.x] == PAWN * sign:
+		if in_bounds(s) and b[s.y * w + s.x] == PAWN * sign and not (rift and crosses_rift(s, sq)):
 			return true
 	for d in KNIGHT_STEPS:
 		var s: Vector2i = sq + d
-		if in_bounds(s) and b[s.y * w + s.x] == KNIGHT * sign:
+		if in_bounds(s) and b[s.y * w + s.x] == KNIGHT * sign and not (rift and crosses_rift(s, sq)):
 			return true
 	for d in KING_STEPS:
 		var s: Vector2i = sq + d
-		if in_bounds(s) and b[s.y * w + s.x] == KING * sign:
+		if in_bounds(s) and b[s.y * w + s.x] == KING * sign and not (rift and crosses_rift(s, sq)):
 			return true
 	for d in ROOK_DIRS:
 		var s: Vector2i = sq + d
 		while in_bounds(s):
+			if s == bar or (rift and crosses_rift(s - d, s)):
+				break
 			var t := b[s.y * w + s.x]
 			if t != EMPTY:
 				if t == ROOK * sign or t == QUEEN * sign:
@@ -763,6 +865,8 @@ func _attacked(b: PackedInt32Array, sq: Vector2i, by: int) -> bool:
 	for d in BISHOP_DIRS:
 		var s: Vector2i = sq + d
 		while in_bounds(s):
+			if s == bar or (rift and crosses_rift(s - d, s)):
+				break
 			var t := b[s.y * w + s.x]
 			if t != EMPTY:
 				if t == BISHOP * sign or t == QUEEN * sign:

@@ -26,7 +26,13 @@ extends Node3D
 ## привязано к партии, ходу, раунду и номеру матча (_bot_ctx) и применяется
 ## один раз через правила партии, затем — обычная анимация перчатки.
 
-enum Mode { NORMAL, RESIZE_PREVIEW, ROOK_STEP, ITEM }
+## Этап 6А: SIDE_STEP («Боковой шаг» — как «Косой шаг»), BARRIER (сначала
+## клетка преграды, затем ход на копии с преградой), RIFT (ход на копии с
+## расколом). «Наручники» — третий предмет режима ITEM без цели.
+## Временные эффекты видны на столе: преграда, разведённые половины доски
+## с водой, цепь на перчатках или отметка у предметов игрока.
+
+enum Mode { NORMAL, RESIZE_PREVIEW, ROOK_STEP, ITEM, SIDE_STEP, BARRIER, RIFT }
 
 signal move_animation_finished
 
@@ -41,6 +47,10 @@ signal move_animation_finished
 ## Сколько показывается предмет и длится удар «Молотка».
 @export var item_show_time := 0.45
 @export var hammer_strike_time := 0.16
+## Раскрытие и закрытие раскола, подъём преграды, секунды.
+@export var rift_open_time := 0.7
+@export var rift_close_time := 0.4
+@export var barrier_rise_time := 0.35
 @export var camera_position := Vector3(0, 10.0, 8.4)
 @export var camera_target := Vector3(0, 0, -1.0)
 
@@ -49,6 +59,7 @@ signal move_animation_finished
 @onready var glove_left: Glove = $GloveLeft
 @onready var glove_right: Glove = $GloveRight
 @onready var hud: Hud = $Hud
+@onready var archive: ArchiveRoom = $Archive
 
 var game := ChaosGame.new()
 var mode := Mode.NORMAL
@@ -69,6 +80,16 @@ var item_kind := -1
 ## Набор целей «Молотка» на этот ход и выбранная цель.
 var hammer_offer: Array[Vector2i] = []
 var hammer_target := ChessMove.NO_SQUARE
+## «Барьер»: выбранная клетка преграды до подтверждения.
+var barrier_pick := ChessMove.NO_SQUARE
+## Цепь «Наручников» на перчатках (пока предметы перчаток закрыты).
+var glove_chain: Node3D = null
+## «Наручники» у предметов игрока (пока его предметы закрыты).
+var player_cuffs: Node3D = null
+## Замок на подносе перчаток, пока их предметы скованы.
+var glove_tray_cuffs: Node3D = null
+## Тестовая раздача предметов в матче (--stock=test): плюс «Наручники».
+var test_stock := false
 ## Предмет в руке перчатки / над доской во время анимации.
 var item_prop: ItemProp = null
 ## Молоток, зависший над выбранной целью до подтверждения.
@@ -185,6 +206,8 @@ func _ready() -> void:
 	if not _play_queue.is_empty():
 		move_animation_finished.connect(_play_next_scripted)
 		_play_next_scripted.call_deferred()
+	if not _card_sheet.is_empty():
+		hud.show_card_sheet.call_deferred(_card_sheet)
 
 
 ## Камера фиксирована, но на окнах уже 16:9 вертикальный угол растёт так,
@@ -233,11 +256,13 @@ func _reset_view() -> void:
 	hud.show_promotion(false)
 	_remove_card_prop()
 	_remove_item_props()
+	_remove_cuffs_visuals()
 	hud.clear_effects()
 	mode = Mode.NORMAL
 	card_id = -1
 	preview = null
 	pending = null
+	barrier_pick = ChessMove.NO_SQUARE
 	_reset_item_choice()
 	hand_open = false
 	hud.hide_action()
@@ -257,6 +282,7 @@ func _show_game() -> void:
 		g.rotation = g.rest_rotation
 	active_glove = null
 	board.sync_from(game)
+	_sync_effects(game)
 	_clear_selection()
 	_refresh()
 
@@ -327,8 +353,11 @@ func _start_match_round() -> void:
 	_reset_view()
 	game = ChaosGame.new()
 	match_state.setup_round(game)
+	if test_stock:
+		game.setup(game.to_fen(), game.hand_kinds(ChessGame.WHITE), game.hand_kinds(ChessGame.BLACK), ChaosGame.test_stock())
 	if _start_fen != "" and match_state.round_number == 1:
-		game.setup(_start_fen, game.hand_kinds(ChessGame.WHITE), game.hand_kinds(ChessGame.BLACK), ChaosGame.full_stock())
+		game.setup(_start_fen, game.hand_kinds(ChessGame.WHITE), game.hand_kinds(ChessGame.BLACK),
+			ChaosGame.test_stock() if test_stock else ChaosGame.full_stock())
 		_start_fen = ""
 	game.seed_items(item_seed)
 	if not forced_hammer.is_empty() and match_state.round_number == 1:
@@ -512,6 +541,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE: confirm_card_action()
 			KEY_M: choose_item(ChaosGame.Item.HAMMER)
 			KEY_P: choose_item(ChaosGame.Item.ASHTRAY)
+			KEY_C: choose_item(ChaosGame.Item.CUFFS)
 			KEY_1, KEY_2, KEY_3:
 				var i: int = event.keycode - KEY_1
 				var h := game.hand(game.side_to_move)
@@ -540,7 +570,9 @@ func can_accept_input() -> bool:
 
 ## Партия, по которой строится доска: копия просмотра или сама партия.
 func view_game() -> ChaosGame:
-	return preview if mode == Mode.RESIZE_PREVIEW and preview != null else game
+	if preview != null and mode in [Mode.RESIZE_PREVIEW, Mode.BARRIER, Mode.RIFT]:
+		return preview
+	return game
 
 
 func click_square(s: Vector2i) -> void:
@@ -567,6 +599,13 @@ func click_square(s: Vector2i) -> void:
 func _click_in_card_mode(s: Vector2i) -> void:
 	if pending != null and s == pending.to:
 		confirm_card_action()
+		return
+	if mode == Mode.BARRIER and s != ChessMove.NO_SQUARE and not targets.has(s) and game.piece_at(s) == ChessGame.EMPTY:
+		# Пустая клетка вне подсвеченных ходов — новое место преграды.
+		set_barrier_square(s)
+		return
+	if mode == Mode.BARRIER and preview == null:
+		_update_action()
 		return
 	if mode == Mode.ITEM and item_kind == ChaosGame.Item.HAMMER:
 		# Сначала цель из набора; другая цель из набора меняет выбор,
@@ -599,6 +638,8 @@ func _click_in_card_mode(s: Vector2i) -> void:
 	var selectable := p != ChessGame.EMPTY and ChessGame.color_of(p) == g.side_to_move and s != selected
 	if mode == Mode.ROOK_STEP and selectable:
 		selectable = not game.rook_step_targets(s).is_empty()
+	if mode == Mode.SIDE_STEP and selectable:
+		selectable = not game.sidestep_targets(s).is_empty()
 	if selectable:
 		_select(s)
 	else:
@@ -611,7 +652,11 @@ func _select(s: Vector2i) -> void:
 	selected = s
 	targets.clear()
 	pending = null
-	var moves: Array[ChessMove] = game.rook_step_targets(s) if mode == Mode.ROOK_STEP else view_game().legal_moves_from(s)
+	var moves: Array[ChessMove] = []
+	match mode:
+		Mode.ROOK_STEP: moves = game.rook_step_targets(s)
+		Mode.SIDE_STEP: moves = game.sidestep_targets(s)
+		_: moves = view_game().legal_moves_from(s)
 	for m in moves:
 		if not targets.has(m.to):
 			targets[m.to] = []
@@ -687,8 +732,22 @@ func choose_card(id: int) -> bool:
 	var kind := game.card_kind(game.side_to_move, id)
 	_clear_selection()
 	pending = null
+	barrier_pick = ChessMove.NO_SQUARE
 	if kind == ChaosGame.Card.ROOK_STEP:
 		mode = Mode.ROOK_STEP
+	elif kind == ChaosGame.Card.SIDE_STEP:
+		mode = Mode.SIDE_STEP
+	elif kind == ChaosGame.Card.BARRIER:
+		mode = Mode.BARRIER
+		preview = null
+	elif kind == ChaosGame.Card.RIFT:
+		preview = game.preview_rift(id)
+		if preview == null:
+			return false
+		mode = Mode.RIFT
+		# Просмотр: половины доски приоткрываются, клики — по видимым клеткам.
+		board.set_rift_gap(BoardView.RIFT_GAP)
+		Sfx.play(self, "board")
 	else:
 		preview = game.preview_resize(id)
 		if preview == null:
@@ -700,7 +759,30 @@ func choose_card(id: int) -> bool:
 			board.show_ghost_columns([-1, preview.width])
 	card_id = id
 	hand_open = false
+	Sfx.play(self, "paper")
 	_refresh()
+	return true
+
+
+## «Барьер»: клетка преграды до подтверждения. Ход выбирается на копии
+## партии с преградой, подсветка ходов пересчитывается.
+func set_barrier_square(s: Vector2i) -> bool:
+	if mode != Mode.BARRIER or busy or not game.barrier_square_ok(s):
+		return false
+	var pv := game.preview_barrier(card_id, s)
+	if pv == null:
+		return false
+	preview = pv
+	barrier_pick = s
+	var keep := selected
+	pending = null
+	_clear_selection()
+	board.set_barrier(s, true)
+	Sfx.play(self, "stone")
+	if keep != ChessMove.NO_SQUARE and not preview.legal_moves_from(keep).is_empty():
+		_select(keep)
+	_refresh_marks()
+	_update_action()
 	return true
 
 
@@ -713,6 +795,7 @@ func cancel_card_mode() -> void:
 	card_id = -1
 	preview = null
 	pending = null
+	barrier_pick = ChessMove.NO_SQUARE
 	_reset_item_choice()
 	pending_promotion.clear()
 	hud.show_promotion(false)
@@ -720,6 +803,7 @@ func cancel_card_mode() -> void:
 	if rebuild:
 		board.build_for(game)
 		board.sync_from(game)
+	_sync_effects(game)
 	_refresh()
 
 
@@ -731,16 +815,24 @@ func confirm_card_action() -> bool:
 	if mode == Mode.ITEM:
 		return _confirm_item()
 	var ok := false
-	if mode == Mode.RESIZE_PREVIEW:
-		ok = game.apply_resize_card(card_id, pending.from, pending.to, pending.promotion)
-	else:
-		ok = game.apply_rook_step(card_id, pending.from, pending.to)
+	match mode:
+		Mode.RESIZE_PREVIEW:
+			ok = game.apply_resize_card(card_id, pending.from, pending.to, pending.promotion)
+		Mode.ROOK_STEP:
+			ok = game.apply_rook_step(card_id, pending.from, pending.to)
+		Mode.SIDE_STEP:
+			ok = game.apply_sidestep(card_id, pending.from, pending.to)
+		Mode.BARRIER:
+			ok = game.apply_barrier_card(card_id, barrier_pick, pending.from, pending.to, pending.promotion)
+		Mode.RIFT:
+			ok = game.apply_rift_card(card_id, pending.from, pending.to, pending.promotion)
 	if not ok:
 		return false
 	mode = Mode.NORMAL
 	card_id = -1
 	preview = null
 	pending = null
+	barrier_pick = ChessMove.NO_SQUARE
 	board.clear_ghost_columns()
 	if board.files != game.width:
 		board.build_for(game)
@@ -843,6 +935,79 @@ func _start_move_animation(m: ChessMove) -> void:
 		_animate_player_move(m)
 
 
+## Карта эффекта игрока: короткий показ карты над его краем стола.
+func _add_player_card_flash(t: Tween, kind: int) -> void:
+	t.tween_callback(_spawn_card_prop.bind(kind, Vector3(-2.2, 3.0, 2.4)))
+	t.tween_interval(card_show_time * 0.6)
+	t.tween_callback(_remove_card_prop)
+
+
+## Видимая последовательность эффекта карты: карта → цель → результат.
+## glove == null — ход игрока. Для «Барьера» перчатка указывает клетку и
+## прижимает преграду; для «Раскола» обе перчатки разводят половины доски.
+func _add_card_effect(t: Tween, glove: Glove, m: ChessMove) -> void:
+	match m.card_kind:
+		ChaosGame.Card.BARRIER:
+			var sq := game.remap_square(m.effect_square, m.board_width)
+			var at := board.square_to_world(sq)
+			if glove != null:
+				t.tween_callback(glove.set_pose.bind(Glove.Pose.POINT))
+				t.tween_property(glove, "position", at + Vector3(0, 1.35, 0.25), glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+				t.parallel().tween_property(glove, "rotation", Vector3(1.0, 0, 0), glove_fly_time)
+				t.tween_property(glove, "position", at + Vector3(0, 0.75, 0.15), 0.12).set_ease(Tween.EASE_IN)
+			t.tween_callback(board.set_barrier.bind(sq, false))
+			t.tween_callback(Sfx.play.bind(self, "stone"))
+			t.tween_method(board.set_barrier_rise, 0.0, 1.0, barrier_rise_time).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+			if glove != null:
+				t.tween_callback(glove.set_pose.bind(Glove.Pose.OPEN))
+		ChaosGame.Card.RIFT:
+			if glove != null:
+				_add_rift_gloves(t)
+			else:
+				t.tween_callback(Sfx.play.bind(self, "board"))
+				t.tween_method(board.set_rift_gap, 0.0, BoardView.RIFT_GAP, rift_open_time).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+
+
+## Обе перчатки берутся за края доски у линии раскола и разводят половины.
+func _add_rift_gloves(t: Tween) -> void:
+	var half_w := board.files * BoardView.SQUARE / 2.0 + 0.45
+	var far_side := board.rift_side_z(true)
+	var near_side := board.rift_side_z(false)
+	var lp := Vector3(-half_w, 0.55, far_side * 0.5 - 0.12)
+	var rp := Vector3(half_w, 0.55, near_side * 0.5 + 0.12)
+	for g in [glove_left, glove_right]:
+		g.idle = false
+		g.set_glow(true)
+	t.tween_property(glove_left, "position", lp, glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	t.parallel().tween_property(glove_right, "position", rp, glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	t.parallel().tween_property(glove_left, "rotation", Vector3(0.6, -1.2, 0), glove_fly_time)
+	t.parallel().tween_property(glove_right, "rotation", Vector3(0.6, 1.2, 0), glove_fly_time)
+	t.tween_method(glove_left.set_grip, 0.0, 1.0, glove_grab_time)
+	t.parallel().tween_method(glove_right.set_grip, 0.0, 1.0, glove_grab_time)
+	t.tween_callback(Sfx.play.bind(self, "board"))
+	var gap := BoardView.RIFT_GAP
+	t.tween_method(func(k: float):
+		board.set_rift_gap(k * gap)
+		glove_left.position.z = lp.z + k * gap / 2.0 * signf(far_side)
+		glove_right.position.z = rp.z + k * gap / 2.0 * signf(near_side), 0.0, 1.0, rift_open_time).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	t.tween_method(glove_left.set_grip, 1.0, 0.0, glove_grab_time)
+	t.parallel().tween_method(glove_right.set_grip, 1.0, 0.0, glove_grab_time)
+	t.tween_property(glove_left, "position", glove_left.rest_position, glove_return_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	t.parallel().tween_property(glove_left, "rotation", glove_left.rest_rotation, glove_return_time)
+	t.parallel().tween_property(glove_right, "position", glove_right.rest_position, glove_return_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	t.parallel().tween_property(glove_right, "rotation", glove_right.rest_rotation, glove_return_time)
+
+
+## Конец хода: истёкшие эффекты уходят со стола (раскол смыкается,
+## преграда опускается) — до пересборки фигур, чтобы конец был виден.
+func _add_effect_expiry(t: Tween) -> void:
+	if board.rift_gap > 0.001 and not game.has_rift():
+		t.tween_callback(Sfx.play.bind(self, "board"))
+		t.tween_method(board.set_rift_gap, board.rift_gap, 0.0, rift_close_time).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
+	if board.has_barrier_visual() and not game.has_barrier():
+		t.tween_method(board.set_barrier_rise, 1.0, 0.0, barrier_rise_time * 0.7).set_ease(Tween.EASE_IN)
+
+
 # --- Анимация -----------------------------------------------------------------------
 
 func _new_tween() -> Tween:
@@ -858,6 +1023,9 @@ static func _arc(a: Vector3, b: Vector3, k: float, lift: float) -> Vector3:
 
 func _animate_player_move(m: ChessMove) -> void:
 	var t := _new_tween()
+	if m.has_card() and m.card_kind in [ChaosGame.Card.SIDE_STEP, ChaosGame.Card.BARRIER, ChaosGame.Card.RIFT]:
+		_add_player_card_flash(t, m.card_kind)
+		_add_card_effect(t, null, m)
 	if m.has_item():
 		_add_item_effect(t, null, m)
 	_add_slide(t, m.from, m.to, player_move_time, 0.5)
@@ -867,6 +1035,7 @@ func _animate_player_move(m: ChessMove) -> void:
 	if m.is_promotion():
 		t.tween_callback(_promote_visual.bind(m))
 		t.tween_interval(0.25)
+	_add_effect_expiry(t)
 	t.tween_callback(_finish_move)
 
 
@@ -927,6 +1096,7 @@ func _animate_glove_move(m: ChessMove) -> void:
 	var t := _new_tween()
 	if m.has_card():
 		_add_card_show(t, glove, m.card_kind)
+		_add_card_effect(t, glove, m)
 	if m.has_item():
 		_add_item_effect(t, glove, m)
 	_add_glove_carry(t, glove, m.from, m.to, m)
@@ -936,8 +1106,11 @@ func _animate_glove_move(m: ChessMove) -> void:
 	t.tween_property(glove, "position", glove.rest_position, glove_return_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 	t.parallel().tween_property(glove, "rotation", glove.rest_rotation, glove_return_time)
 	t.tween_callback(func():
-		glove.idle = true
-		glove.set_glow(false))
+		for g in [glove_left, glove_right]:
+			g.idle = true
+			g.set_glow(false)
+			g.set_pose(Glove.Pose.OPEN))
+	_add_effect_expiry(t)
 	t.tween_callback(_finish_move)
 
 
@@ -957,6 +1130,9 @@ func _add_card_show(t: Tween, glove: Glove, kind: int) -> void:
 ## «Молоток» бьёт по цели (на ней появляются ледяные кольца),
 ## «Пепельница» — рубашка карты в руке соперника рассыпается пеплом.
 func _add_item_effect(t: Tween, glove: Glove, m: ChessMove) -> void:
+	if m.item_kind == ChaosGame.Item.CUFFS:
+		_add_cuffs_effect(t, glove, m)
+		return
 	var hammer := m.item_kind == ChaosGame.Item.HAMMER
 	var victim := 1 - ChessGame.color_of(m.piece)
 	var target := game.remap_square(m.item_target, m.board_width) if hammer else ChessMove.NO_SQUARE
@@ -978,6 +1154,9 @@ func _add_item_effect(t: Tween, glove: Glove, m: ChessMove) -> void:
 		if glove != null:
 			t.tween_property(glove, "position", above + Vector3(0, 0.7, 0.4), glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 			t.parallel().tween_property(glove, "rotation", Vector3(0.3, 0, 0), glove_fly_time)
+			# Перчатка показывает цель: прицел над фигурой до удара.
+			t.tween_callback(board.set_mark.bind(target, BoardView.Mark.HAMMER_TARGET))
+			t.tween_interval(0.18)
 		else:
 			t.tween_callback(func():
 				if item_prop:
@@ -986,12 +1165,122 @@ func _add_item_effect(t: Tween, glove: Glove, m: ChessMove) -> void:
 		# Замах и удар.
 		t.tween_method(_swing_item.bind(glove), 0.0, 1.0, hammer_strike_time).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
 		t.tween_callback(_on_hammer_hit.bind(target))
+		t.tween_callback(Sfx.play.bind(self, "metal"))
 		t.tween_method(_swing_item.bind(glove), 1.0, 0.3, hammer_strike_time)
 		t.tween_interval(0.12)
 	else:
 		t.tween_callback(hud.play_burn.bind(victim))
 		t.tween_interval(0.5)
 	t.tween_callback(_drop_item_prop)
+
+
+## «Наручники»: предмет показывается, затем защёлкивается — цепь на
+## перчатках или наручники у запаса предметов игрока.
+func _add_cuffs_effect(t: Tween, glove: Glove, m: ChessMove) -> void:
+	var victim := 1 - ChessGame.color_of(m.piece)
+	var on_gloves := victim != hud.player_color
+	if glove != null:
+		var side := -1.0 if glove == glove_left else 1.0
+		var show_pos := Vector3(side * 2.4, 2.5, -1.2)
+		t.tween_property(glove, "position", show_pos, glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		t.parallel().tween_property(glove, "rotation", Vector3(0.45, 0, 0), glove_fly_time)
+		t.tween_callback(_spawn_item_prop.bind(ChaosGame.Item.CUFFS, glove))
+		t.tween_interval(item_show_time)
+		if not on_gloves:
+			# Перчатка несёт наручники к предметам игрока и защёлкивает их.
+			var tray := item_tray_position(true)
+			t.tween_property(glove, "position", tray + Vector3(0, 1.1, -0.2), glove_fly_time * 1.4).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+			t.parallel().tween_property(glove, "rotation", Vector3(0.9, 0, 0), glove_fly_time)
+			t.tween_callback(_drop_item_prop)
+			t.tween_callback(_lock_player_cuffs.bind(true))
+			t.tween_callback(Sfx.play.bind(self, "chain"))
+			t.tween_interval(0.25)
+		else:
+			t.tween_callback(_drop_item_prop)
+			t.tween_callback(_lock_glove_chain.bind(true))
+			t.tween_callback(Sfx.play.bind(self, "chain"))
+			t.tween_interval(0.3)
+		return
+	# Ход игрока: наручники появляются над столом и летят к цели.
+	t.tween_callback(_spawn_item_prop.bind(ChaosGame.Item.CUFFS, null, Vector3(0, 2.6, 2.2)))
+	t.tween_interval(item_show_time * 0.6)
+	var dest := (glove_left.position + glove_right.position) / 2.0 if on_gloves else item_tray_position(true) + Vector3(0, 0.6, 0)
+	t.tween_method(func(k: float):
+		if item_prop != null and is_instance_valid(item_prop):
+			item_prop.position = _arc(Vector3(0, 2.6, 2.2), dest, k, 0.8), 0.0, 1.0, 0.35).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	t.tween_callback(_drop_item_prop)
+	if on_gloves:
+		t.tween_callback(_lock_glove_chain.bind(true))
+	else:
+		t.tween_callback(_lock_player_cuffs.bind(true))
+	t.tween_callback(Sfx.play.bind(self, "chain"))
+	t.tween_interval(0.3)
+
+
+## Где лежат запасы предметов на столе: игрок — слева у ближнего края,
+## перчатки — справа у дальнего.
+func item_tray_position(player: bool) -> Vector3:
+	return archive.trays[0 if player else 1].lock_point()
+
+
+## Цепь между запястьями перчаток: появляется при «Наручниках» на перчатках.
+func _lock_glove_chain(on: bool) -> void:
+	if on and glove_chain == null:
+		glove_chain = ItemProp.make_chain()
+		add_child(glove_chain)
+		_update_glove_chain()
+		for g in [glove_left, glove_right]:
+			g.set_cuffed(true)
+		# Замок и на подносе перчаток: их запас закрыт.
+		glove_tray_cuffs = _tray_cuffs_prop(false)
+	elif not on and glove_chain != null:
+		glove_chain.queue_free()
+		glove_chain = null
+		for g in [glove_left, glove_right]:
+			g.set_cuffed(false)
+		if glove_tray_cuffs != null:
+			glove_tray_cuffs.queue_free()
+			glove_tray_cuffs = null
+
+
+func _update_glove_chain() -> void:
+	if glove_chain == null or not is_instance_valid(glove_chain):
+		return
+	ItemProp.stretch_chain(glove_chain, glove_left.wrist_position(), glove_right.wrist_position())
+
+
+## Наручники у предметов игрока (его предметы закрыты на ход).
+func _lock_player_cuffs(on: bool) -> void:
+	if on and player_cuffs == null:
+		player_cuffs = _tray_cuffs_prop(true)
+	elif not on and player_cuffs != null:
+		player_cuffs.queue_free()
+		player_cuffs = null
+
+
+## Большие наручники, защёлкнутые поверх подноса предметов участника.
+func _tray_cuffs_prop(player: bool) -> Node3D:
+	var p := ItemProp.make(ChaosGame.Item.CUFFS)
+	p.name = "PlayerCuffs" if player else "GloveTrayCuffs"
+	add_child(p)
+	p.position = item_tray_position(player) + Vector3(0, 0.05, 0)
+	p.rotation = Vector3(-PI / 2.0, 0.3, 0)
+	return p
+
+
+func _remove_cuffs_visuals() -> void:
+	_lock_glove_chain(false)
+	_lock_player_cuffs(false)
+
+
+## Постоянные визуальные эффекты по состоянию партии g: преграда, раскол,
+## наручники. Вызывается при показе партии, после хода и при отмене просмотра.
+func _sync_effects(g: ChaosGame) -> void:
+	board.set_barrier(g.barrier if g.has_barrier() else ChessMove.NO_SQUARE, true)
+	board.set_rift_gap(BoardView.RIFT_GAP if g.has_rift() else 0.0)
+	var opp := 1 - hud.player_color
+	_lock_glove_chain(g.cuffed[opp] > 0)
+	_lock_player_cuffs(g.cuffed[hud.player_color] > 0)
 
 
 func _spawn_item_prop(kind: int, glove: Glove, at := Vector3.ZERO) -> void:
@@ -1041,7 +1330,7 @@ func _spawn_card_prop(kind: int, at: Vector3) -> void:
 	card_prop.position = at + Vector3(-signf(at.x) * 0.9, -0.55, 0.7)
 	card_prop.look_at(camera.global_position, Vector3.UP, true)
 	card_prop.scale = Vector3.ONE * 0.3
-	card_prop.create_tween().tween_property(card_prop, "scale", Vector3.ONE * 1.5, 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	card_prop.create_tween().tween_property(card_prop, "scale", Vector3.ONE * 1.25, 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
 func _remove_card_prop() -> void:
@@ -1085,6 +1374,7 @@ func _finish_move() -> void:
 	if board.files != game.width:
 		board.build_for(game)
 	board.sync_from(game)
+	_sync_effects(game)
 	_refresh()
 	_sync_match()
 	move_animation_finished.emit()
@@ -1111,9 +1401,18 @@ func _refresh_items() -> void:
 	elif mode == Mode.ITEM:
 		lock = "Уже выбран другой предмет"
 	hud.update_items(game, can_accept_input(), lock, item_kind if mode == Mode.ITEM else -1)
+	# Объёмные запасы на краях стола: игрок слева, перчатки справа.
+	for seat in archive.trays.size():
+		var color := hud.player_color if seat == 0 else 1 - hud.player_color
+		var counts := []
+		for k in game.dealt_items:
+			counts.append(game.item_count(color, k))
+		archive.trays[seat].set_stock(game.dealt_items, counts, game.side_to_move == color and not game.is_over())
 
 
 func _update_action() -> void:
+	var card_mode := mode != Mode.NORMAL and mode != Mode.ITEM and card_id >= 0 and not busy
+	hud.set_selected_card(game.card_kind(game.side_to_move, card_id) if card_mode else -1, game.side_to_move)
 	if mode == Mode.NORMAL or busy:
 		hud.hide_action()
 		return
@@ -1124,7 +1423,16 @@ func _update_action() -> void:
 	var title := "«%s»" % ChaosGame.CARD_NAMES.get(kind, "?")
 	var g := view_game()
 	var text := ""
-	if mode == Mode.RESIZE_PREVIEW:
+	if mode == Mode.SIDE_STEP:
+		text = "%s: выберите свою пешку (подсвечены), затем пустую клетку слева или справа." % title
+	elif mode == Mode.BARRIER:
+		if barrier_pick == ChessMove.NO_SQUARE:
+			text = "%s: щёлкните пустую клетку — там встанет преграда до конца ответа соперника." % title
+		else:
+			text = "%s на %s: ходы пересчитаны. Сделайте обычный ход (другая пустая клетка — перенести преграду)." % [title, game.square_name(barrier_pick)]
+	elif mode == Mode.RIFT:
+		text = "%s: щель между 4-й и 5-й горизонталями до конца вашего следующего хода. Выберите ход." % title
+	elif mode == Mode.RESIZE_PREVIEW:
 		var change := "новые вертикали %s и %s подсвечены" % [g.file_letter(0), g.file_letter(g.width - 1)] if g.width > game.width \
 			else "вертикали %s и %s исчезнут" % [game.file_letter(0), game.file_letter(game.width - 1)]
 		text = "%s: доска %d×8 → %d×8, %s. Выберите ход фигурой." % [title, game.width, g.width, change]
@@ -1132,6 +1440,8 @@ func _update_action() -> void:
 		text = "%s: выберите свою ладью (подсвечены), затем соседнюю клетку по диагонали." % title
 	if pending != null:
 		text = "%s: %s → %s. Подтвердите или отмените." % [title, g.square_name(pending.from), g.square_name(pending.to)]
+		if mode == Mode.BARRIER:
+			text = "«Барьер» на %s, затем %s → %s. Подтвердите или отмените." % [game.square_name(barrier_pick), g.square_name(pending.from), g.square_name(pending.to)]
 	hud.show_action(text, pending != null)
 
 
@@ -1141,6 +1451,10 @@ func _item_action_text() -> String:
 	if pending != null:
 		move = "затем %s %s → %s. Подтвердите (Enter) или отмените (Esc)." % [Hud.PIECE_NAMES[absi(pending.piece)],
 			game.square_name(pending.from), game.square_name(pending.to)]
+	if item_kind == ChaosGame.Item.CUFFS:
+		if pending == null:
+			return "%s: в свой следующий ход соперник не сможет применять предметы. Выберите обычный ход." % title
+		return "%s: предметы соперника закрыты на его ход, %s" % [title, move]
 	if item_kind == ChaosGame.Item.ASHTRAY:
 		var n: int = game.hand(1 - game.side_to_move).size()
 		if pending == null:
@@ -1171,6 +1485,11 @@ func _refresh_marks() -> void:
 	if mode == Mode.ROOK_STEP:
 		for m in game.rook_step_moves():
 			board.set_mark(m.from, BoardView.Mark.CANDIDATE)
+	if mode == Mode.SIDE_STEP and selected == ChessMove.NO_SQUARE:
+		for m in game.sidestep_moves():
+			board.set_mark(m.from, BoardView.Mark.CANDIDATE)
+	if mode == Mode.BARRIER and barrier_pick != ChessMove.NO_SQUARE:
+		board.set_mark(barrier_pick, BoardView.Mark.BARRIER)
 	# Действующее ограничение «Молотка» (на доске просмотра — по той же фигуре).
 	var frozen_now: Array = []
 	for f in g.frozen:
@@ -1341,6 +1660,10 @@ func _parse_args() -> void:
 			_shot_bot_ms = v.get_slice(":", 1).to_int()
 		elif arg.begins_with("--bot-seed="):
 			bot_seed = arg.get_slice("=", 1).to_int()
+		elif arg.begins_with("--card-sheet="):
+			_card_sheet = parse_hands(arg.get_slice("=", 1))[0]
+		elif arg == "--stock=test":
+			test_stock = true
 		elif arg.begins_with("--bot-think-ms="):
 			bot_min_think_ms = arg.get_slice("=", 1).to_int()
 	if _shot_path != "" and _shot_bot_ms >= 0:
@@ -1350,13 +1673,22 @@ func _parse_args() -> void:
 		_shot_ms = 1500
 
 
+## --card-sheet=PBF: показать открытые карты рядом (кадр сравнения редкостей).
+var _card_sheet: Array = []
+
+
+## Буквы карт в сценариях и --hands: E — «Расширение», S — «Сжатие»,
+## R — «Косой шаг», P — «Боковой шаг», B — «Барьер», F — «Раскол поля».
+const CARD_LETTERS := "ESRPBF"
+
+
 ## "ESR/RRE" -> [[EXPAND, SHRINK, ROOK_STEP], [ROOK_STEP, ROOK_STEP, EXPAND]].
 static func parse_hands(text: String) -> Array:
 	var out := [[], []]
 	var parts := text.split("/")
 	for i in mini(parts.size(), 2):
 		for ch in parts[i]:
-			var k := "ESR".find(ch.to_upper())
+			var k := CARD_LETTERS.find(ch.to_upper())
 			if k >= 0:
 				out[i].append(k)
 	return out
@@ -1380,20 +1712,33 @@ func _play_next_scripted() -> void:
 	if _play_match_step(u):
 		_play_next_scripted.call_deferred()
 		return
+	# "hover:2" — навести мышь на вторую мини-карту открытой руки (кадры).
+	if u.begins_with("hover:"):
+		var faces := hud.visible_card_faces()
+		var i := u.get_slice(":", 1).to_int() - 1
+		if i >= 0 and i < faces.size():
+			faces[i].hovered.emit(faces[i], true)
+		_play_next_scripted.call_deferred()
+		return
 	var parts := u.split(":")
 	var item_letter := parts[1] if parts.size() >= 2 and parts[0] == "preview" else parts[0]
-	if parts.size() >= 2 and item_letter in ["M", "A"]:
+	if parts.size() >= 2 and item_letter in ["M", "A", "C"]:
 		_play_scripted_item(parts)
 		return
 	if parts.size() >= 2:
 		var only_preview := parts[0] == "preview"
 		var letter := parts[1] if only_preview else parts[0]
 		var mv := parts[2] if only_preview and parts.size() > 2 else ("" if only_preview else parts[1])
-		var id := _hand_card_of_kind("ESR".find(letter.to_upper()))
+		var id := _hand_card_of_kind(CARD_LETTERS.find(letter.to_upper()))
 		hand_open = true
 		if id < 0 or not choose_card(id):
 			push_error("Scripted card is unavailable: " + u)
 			return
+		# «Барьер»: "B:h7:a1a8" — сначала клетка преграды.
+		if letter.to_upper() == "B" and mv.length() == 2:
+			set_barrier_square(game.square_from_name(mv))
+			var rest_i := 3 if only_preview else 2
+			mv = parts[rest_i] if parts.size() > rest_i else ""
 		if mv != "":
 			var g := view_game()
 			click_square(g.square_from_name(mv.substr(0, 2)))
@@ -1448,7 +1793,7 @@ func _play_match_step(u: String) -> bool:
 			id = cards[i].id if i >= 0 and i < cards.size() else -1
 		else:
 			for c in cards:
-				if id < 0 and c.kind == "ESR".find(arg.to_upper()):
+				if id < 0 and c.kind == CARD_LETTERS.find(arg.to_upper()):
 					id = c.id
 		ok = choose_keep_card(id)
 	else:
@@ -1465,7 +1810,8 @@ func _play_match_step(u: String) -> bool:
 func _play_scripted_item(parts: PackedStringArray) -> void:
 	var only_preview := parts[0] == "preview"
 	var rest := parts.slice(2 if only_preview else 1)
-	var kind := ChaosGame.Item.HAMMER if (parts[1] if only_preview else parts[0]) == "M" else ChaosGame.Item.ASHTRAY
+	var letter := parts[1] if only_preview else parts[0]
+	var kind := ChaosGame.Item.HAMMER if letter == "M" else (ChaosGame.Item.CUFFS if letter == "C" else ChaosGame.Item.ASHTRAY)
 	if not choose_item(kind):
 		push_error("Scripted item is unavailable: " + ":".join(parts))
 		return
@@ -1474,7 +1820,7 @@ func _play_scripted_item(parts: PackedStringArray) -> void:
 		# "*" — первая цель зафиксированного набора.
 		click_square(hammer_offer[0] if rest[0] == "*" and not hammer_offer.is_empty() else game.square_from_name(rest[0]))
 		mv = rest[1] if rest.size() >= 2 else ""
-	elif kind == ChaosGame.Item.ASHTRAY and rest.size() >= 1:
+	elif kind != ChaosGame.Item.HAMMER and rest.size() >= 1:
 		mv = rest[0]
 	if mv != "":
 		click_square(game.square_from_name(mv.substr(0, 2)))
@@ -1504,6 +1850,7 @@ func _arm_bot_shot(phase: String) -> void:
 
 func _process(delta: float) -> void:
 	_bot_tick()
+	_update_glove_chain()
 	if _shot_path == "":
 		return
 	if _shot_deadline >= 0 and Time.get_ticks_msec() >= _shot_deadline:

@@ -12,7 +12,14 @@ const TOP_Y := 0.1  # высота поверхности клеток
 const PICK_RADIUS := 0.22
 
 enum Mark { NONE, SELECTED, MOVE, CAPTURE, LAST_WHITE, LAST_BLACK, CHECK, PREVIEW_ADD, CANDIDATE, PENDING,
-	HAMMER_OFFER, HAMMER_TARGET, FROZEN }
+	HAMMER_OFFER, HAMMER_TARGET, FROZEN, BARRIER }
+
+## «Раскол поля»: на сколько расходятся половины доски (мировые единицы).
+## Половины сдвигаются вдоль Z от линии между горизонталями 4 и 5; клетки,
+## подсветка, подписи, фигуры и выбор клетки лучом используют один и тот же
+## сдвиг (square_to_world / world_to_square), поэтому клик всегда совпадает
+## с видимой клеткой.
+const RIFT_GAP := 0.62
 
 var files := 8
 var view_from_black := false
@@ -26,6 +33,13 @@ var _pieces_root: Node3D
 var _ghosts: Array[Node3D] = []
 ## Буквы вертикалей текущей доски (z, a..h, i).
 var letters: PackedStringArray = []
+## Текущий зазор раскола (0 — доска целая).
+var rift_gap := 0.0
+## Узлы, привязанные к горизонтали: [узел, базовая позиция без зазора, y].
+var _rank_nodes: Array = []
+var _water: MeshInstance3D
+var _barrier_node: Node3D
+var _barrier_sq := ChessMove.NO_SQUARE
 
 
 ## Строит доску. p_letters — подписи вертикалей (по умолчанию a, b, c...).
@@ -40,27 +54,60 @@ func build(p_files: int, p_ranks: int, p_letters: PackedStringArray = PackedStri
 	_marks.clear()
 	_dots.clear()
 	pieces.clear()
+	_rank_nodes.clear()
+	rift_gap = 0.0
+	_barrier_node = null
+	_barrier_sq = ChessMove.NO_SQUARE
 
+	# Этап 6А: светлые клетки — пожелтевшая кость с разводами, тёмные —
+	# морёное дерево цвета глубокой воды; рамка — потемневшая латунь.
 	var light_mat := StandardMaterial3D.new()
-	light_mat.albedo_color = Color(0.86, 0.74, 0.55)
-	light_mat.roughness = 0.6
+	light_mat.albedo_color = Color(0.86, 0.77, 0.58)
+	light_mat.roughness = 0.62
+	light_mat.albedo_texture = _stain_tex(3)
 	var dark_mat := StandardMaterial3D.new()
-	dark_mat.albedo_color = Color(0.36, 0.22, 0.30)
-	dark_mat.roughness = 0.55
+	dark_mat.albedo_color = Color(0.25, 0.33, 0.33)
+	dark_mat.roughness = 0.5
+	dark_mat.albedo_texture = _stain_tex(8)
 	var frame_mat := StandardMaterial3D.new()
-	frame_mat.albedo_color = Color(0.17, 0.09, 0.07)
-	frame_mat.roughness = 0.4
+	frame_mat.albedo_color = Color(0.55, 0.4, 0.19)
+	frame_mat.metallic = 0.85
+	frame_mat.roughness = 0.38
+	frame_mat.rim_enabled = true
+	frame_mat.rim = 0.2
 
 	var w := files * SQUARE
 	var d := ranks * SQUARE
-	var frame := MeshInstance3D.new()
-	var fm := BoxMesh.new()
-	fm.size = Vector3(w + 0.7, 0.16, d + 0.7)
-	frame.mesh = fm
-	frame.material_override = frame_mat
-	frame.position.y = 0.0
-	frame.name = "Frame"
-	add_child(frame)
+	# Рамка из двух половин: при расколе они расходятся вместе с клетками.
+	for half in 2:
+		var frame := MeshInstance3D.new()
+		var fm := BoxMesh.new()
+		fm.size = Vector3(w + 0.7, 0.16, d / 2.0 + 0.35)
+		frame.mesh = fm
+		frame.material_override = frame_mat
+		frame.name = "Frame" if half == 0 else "FrameFar"
+		add_child(frame)
+		# Ближняя (y < 4) и дальняя половины в координатах доски.
+		var y_ref := 0 if half == 0 else ranks - 1
+		var z0 := ((d / 2.0 + 0.35) / 2.0) * (1.0 if half == 0 else -1.0)
+		_track(frame, Vector3(0, 0, z0 * _facing()), y_ref)
+	# Тёмная вода в щели раскола (видна, только когда половины разошлись).
+	_water = MeshInstance3D.new()
+	_water.name = "RiftWater"
+	var wm := BoxMesh.new()
+	wm.size = Vector3(w + 0.6, 0.04, 1.0)
+	_water.mesh = wm
+	var water_mat := StandardMaterial3D.new()
+	water_mat.albedo_color = Color(0.02, 0.07, 0.1)
+	water_mat.metallic = 0.6
+	water_mat.roughness = 0.08
+	water_mat.emission_enabled = true
+	water_mat.emission = Color(0.05, 0.3, 0.35)
+	water_mat.emission_energy_multiplier = 0.35
+	_water.material_override = water_mat
+	_water.position = Vector3(0, -0.06, 0)
+	_water.visible = false
+	add_child(_water)
 
 	var sq_mesh := BoxMesh.new()
 	sq_mesh.size = Vector3(SQUARE, 0.04, SQUARE)
@@ -76,28 +123,28 @@ func build(p_files: int, p_ranks: int, p_letters: PackedStringArray = PackedStri
 			var mi := MeshInstance3D.new()
 			mi.mesh = sq_mesh
 			mi.material_override = light_mat if (x + y) % 2 == 1 else dark_mat
-			mi.position = square_to_world(s) + Vector3(0, -0.02, 0)
 			add_child(mi)
+			_track(mi, square_to_world(s) + Vector3(0, -0.02, 0), y)
 			var mark := MeshInstance3D.new()
 			mark.mesh = mark_mesh
-			mark.position = square_to_world(s) + Vector3(0, 0.004, 0)
 			mark.visible = false
 			add_child(mark)
+			_track(mark, square_to_world(s) + Vector3(0, 0.004, 0), y)
 			_marks[s] = mark
 			var dot := MeshInstance3D.new()
 			dot.mesh = dot_mesh
-			dot.position = square_to_world(s) + Vector3(0, 0.012, 0)
 			dot.visible = false
 			add_child(dot)
+			_track(dot, square_to_world(s) + Vector3(0, 0.012, 0), y)
 			_dots[s] = dot
 
 	# Подписи a–h и 1–8 на рамке.
 	var near_rank := ranks - 1 if view_from_black else 0
 	var left_file := files - 1 if view_from_black else 0
 	for x in files:
-		_label(letters[x] if x < letters.size() else char(97 + x), square_to_world(Vector2i(x, near_rank)) + Vector3(0, 0.09, 0.6))
+		_track(_label(letters[x] if x < letters.size() else char(97 + x), Vector3.ZERO), square_to_world(Vector2i(x, near_rank)) + Vector3(0, 0.09, 0.6), near_rank)
 	for y in ranks:
-		_label(str(y + 1), square_to_world(Vector2i(left_file, y)) + Vector3(-0.6, 0.09, 0))
+		_track(_label(str(y + 1), Vector3.ZERO), square_to_world(Vector2i(left_file, y)) + Vector3(-0.6, 0.09, 0), y)
 
 	_pieces_root = Node3D.new()
 	_pieces_root.name = "Pieces"
@@ -151,29 +198,93 @@ func ghost_count() -> int:
 	return _ghosts.size()
 
 
-func _label(text: String, pos: Vector3) -> void:
+func _label(text: String, pos: Vector3) -> Label3D:
 	var l := Label3D.new()
 	l.text = text
 	l.font_size = 48
 	l.pixel_size = 0.005
-	l.modulate = Color(0.95, 0.82, 0.55)
-	l.outline_size = 0
+	l.modulate = Color(0.98, 0.9, 0.7)
+	l.outline_size = 10
+	l.outline_modulate = Color(0.12, 0.07, 0.03)
 	l.position = pos
 	l.rotation.x = -PI / 2.0
 	add_child(l)
+	return l
+
+
+## Лёгкие разводы на клетках (шум вокруг 1.0, чтобы цвет не темнел).
+static var _stains := {}
+
+
+static func _stain_tex(seed: int) -> Texture2D:
+	if _stains.has(seed):
+		return _stains[seed]
+	var n := FastNoiseLite.new()
+	n.seed = seed
+	n.frequency = 0.03
+	var t := NoiseTexture2D.new()
+	t.width = 64
+	t.height = 64
+	t.seamless = true
+	t.noise = n
+	var g := Gradient.new()
+	g.set_color(0, Color(0.82, 0.82, 0.82))
+	g.set_color(1, Color(1.0, 1.0, 1.0))
+	t.color_ramp = g
+	_stains[seed] = t
+	return t
+
+
+func _facing() -> float:
+	return -1.0 if view_from_black else 1.0
+
+
+## Узел, который двигается вместе со своей половиной доски при расколе.
+## base — позиция без зазора (координаты родителя), y — горизонталь.
+func _track(node: Node3D, base: Vector3, y: int) -> void:
+	_rank_nodes.append([node, base - Vector3(0, 0, _gap_offset(y)), y])
+	node.position = base
+
+
+## Сдвиг горизонтали y вдоль мировой Z при текущем зазоре раскола.
+func _gap_offset(y: int) -> float:
+	return _side_offset(y < ChessGame.RIFT_RANK, rift_gap)
+
+
+## Сдвиг половины доски (white_half — горизонтали 1–4) при зазоре gap.
+## Ближняя к камере половина стоит на месте, дальняя уходит на весь зазор:
+## нижний край доски и подписи не наезжают на нижнюю панель окна.
+func _side_offset(white_half: bool, gap: float) -> float:
+	return (gap / 2.0 if white_half else -gap / 2.0) * _facing() - gap / 2.0
+
+
+## Мировая Z середины половины доски (far — дальняя от белых, y ≥ 4) у линии раскола.
+func rift_side_z(far: bool) -> float:
+	var g := maxf(rift_gap, RIFT_GAP)
+	return (-1.0 if far else 1.0) * _facing() * g - g / 2.0
 
 
 func square_to_world(s: Vector2i) -> Vector3:
-	var facing := -1.0 if view_from_black else 1.0
+	var facing := _facing()
 	return Vector3((s.x - (files - 1) / 2.0) * SQUARE * facing, TOP_Y,
-		((ranks - 1) / 2.0 - s.y) * SQUARE * facing)
+		((ranks - 1) / 2.0 - s.y) * SQUARE * facing + _gap_offset(s.y))
 
 
 func world_to_square(p: Vector3) -> Vector2i:
 	if view_from_black:
 		p = Vector3(-p.x, p.y, -p.z)
+	# Щель раскола: клеток нет, половины сдвинуты на зазор / 2.
+	var zz := p.z
+	if rift_gap > 0.0:
+		# Вся доска при расколе смещена от камеры на зазор / 2 (см. _side_offset).
+		zz += rift_gap / 2.0 * _facing()
+		var g := rift_gap / 2.0
+		var line := (ranks / 2.0 - ChessGame.RIFT_RANK) * SQUARE
+		if absf(zz - line) < g:
+			return ChessMove.NO_SQUARE
+		zz += -g if zz > line else g
 	var x := floori(p.x / SQUARE + files / 2.0)
-	var y := floori(ranks / 2.0 - p.z / SQUARE)
+	var y := floori(ranks / 2.0 - zz / SQUARE)
 	if x < 0 or y < 0 or x >= files or y >= ranks:
 		return ChessMove.NO_SQUARE
 	return Vector2i(x, y)
@@ -231,6 +342,72 @@ static func _ray_cylinder(o: Vector3, d: Vector3, base: Vector3, r: float, h: fl
 	return INF
 
 
+# --- Раскол и преграда (этап 6А) ---------------------------------------------------
+
+## Разводит половины доски на зазор gap: клетки, подсветка, подписи, рамка,
+## преграда и фигуры (в том числе в полёте) сдвигаются вместе со своей половиной.
+func set_rift_gap(gap: float) -> void:
+	var old := rift_gap
+	rift_gap = maxf(gap, 0.0)
+	for e in _rank_nodes:
+		var node: Node3D = e[0]
+		if is_instance_valid(node):
+			node.position = e[1] + Vector3(0, 0, _gap_offset(e[2]))
+	# Фигуры: по фактической стороне от линии (фигура могла быть в полёте).
+	if _pieces_root != null and absf(rift_gap - old) > 0.0:
+		var line := ((ranks / 2.0 - ChessGame.RIFT_RANK) * SQUARE) * _facing() + _side_offset(true, old) / 2.0 + _side_offset(false, old) / 2.0
+		for c in _pieces_root.get_children():
+			var n := c as Node3D
+			var white_half := (n.position.z - line) * _facing() > 0.0
+			n.position.z += _side_offset(white_half, rift_gap) - _side_offset(white_half, old)
+	if _barrier_node != null and is_instance_valid(_barrier_node):
+		_barrier_node.position = square_to_world(_barrier_sq)
+	if _water != null:
+		_water.visible = rift_gap > 0.01
+		_water.scale = Vector3(1, 1, maxf(rift_gap, 0.001))
+		_water.position.z = ((ranks / 2.0 - ChessGame.RIFT_RANK) * SQUARE) * _facing() - rift_gap / 2.0
+
+
+func is_rift_open() -> bool:
+	return rift_gap > 0.01
+
+
+## Преграда «Барьера» на клетке sq (NO_SQUARE — убрать). instant — сразу
+## в полный рост (иначе подъём анимирует set_barrier_rise).
+func set_barrier(sq: Vector2i, instant: bool) -> void:
+	if sq == _barrier_sq and _barrier_node != null and is_instance_valid(_barrier_node):
+		if instant:
+			set_barrier_rise(1.0)
+		return
+	if _barrier_node != null and is_instance_valid(_barrier_node):
+		_barrier_node.queue_free()
+	_barrier_node = null
+	_barrier_sq = sq
+	if sq == ChessMove.NO_SQUARE or not _marks.has(sq):
+		_barrier_sq = ChessMove.NO_SQUARE
+		return
+	_barrier_node = EffectProps.make_barrier()
+	_barrier_node.name = "Barrier"
+	add_child(_barrier_node)
+	_barrier_node.position = square_to_world(sq)
+	set_barrier_rise(1.0 if instant else 0.0)
+
+
+func set_barrier_rise(k: float) -> void:
+	if _barrier_node == null or not is_instance_valid(_barrier_node):
+		return
+	_barrier_node.scale = Vector3(lerpf(0.6, 1.0, k), maxf(k, 0.01), lerpf(0.6, 1.0, k))
+	_barrier_node.visible = k > 0.01
+
+
+func has_barrier_visual() -> bool:
+	return _barrier_node != null and is_instance_valid(_barrier_node) and _barrier_node.visible
+
+
+func barrier_square() -> Vector2i:
+	return _barrier_sq if has_barrier_visual() else ChessMove.NO_SQUARE
+
+
 # --- Подсветка ------------------------------------------------------------------
 
 func _mark_material(kind: int) -> StandardMaterial3D:
@@ -254,6 +431,7 @@ func _mark_material(kind: int) -> StandardMaterial3D:
 		Mark.HAMMER_OFFER: Color(1.0, 0.5, 0.1, 0.5),
 		Mark.HAMMER_TARGET: Color(1.0, 0.15, 0.35, 0.75),
 		Mark.FROZEN: Color(0.62, 0.85, 1.0, 0.6),
+		Mark.BARRIER: Color(0.45, 0.2, 0.75, 0.6),
 	}.get(kind, Color.WHITE)
 	_mark_mats[kind] = m
 	return m

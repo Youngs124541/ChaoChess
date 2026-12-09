@@ -33,8 +33,14 @@ extends RefCounted
 ## Вычисления разбиты на шаги (step) с бюджетом времени. Сцена гоняет их в
 ## отдельном потоке (бот работает только со своими копиями партии), поэтому
 ## окно остаётся отзывчивым; choose() — синхронный вариант для тестов.
+##
+## Этап 6А: «Боковой шаг» (каждый шаг пешки), «Раскол поля» + каждый ход на
+## копии с расколом, «Барьер» на выборочных клетках (рядом с чужим королём и
+## на линиях чужих дальнобойных фигур к своему королю) + каждый ход,
+## «Наручники» + обычный ход. Польза «Наручников» — защита своей руки от
+## «Пепельницы» соперника. Оценка угроз учитывает преграду и раскол.
 
-enum Kind { MOVE, RESIZE, ROOK_STEP, ITEM }
+enum Kind { MOVE, RESIZE, ROOK_STEP, ITEM, SIDE_STEP, BARRIER, RIFT }
 
 const P := ChessGame.PAWN
 const N := ChessGame.KNIGHT
@@ -66,7 +72,12 @@ const KEEP_UTILITY := {
 	ChaosGame.Card.EXPAND: 3.0,
 	ChaosGame.Card.ROOK_STEP: 2.2,
 	ChaosGame.Card.SHRINK: 0.8,
+	ChaosGame.Card.SIDE_STEP: 1.8,
+	ChaosGame.Card.BARRIER: 2.4,
+	ChaosGame.Card.RIFT: 2.6,
 }
+## «Наручники»: доля пользы «Пепельницы» соперника, от которой они защищают.
+const CUFFS_SHARE := 0.75
 
 var rng := RandomNumberGenerator.new()
 ## Ограничение времени одного решения, мс (0 — без ограничения, тесты).
@@ -211,12 +222,33 @@ func _build_candidates() -> void:
 		if seen.has(card.kind) or not g.card_status(card.id).ok:
 			continue
 		seen[card.kind] = true
-		if card.kind == ChaosGame.Card.ROOK_STEP:
-			for m in g.rook_step_moves():
-				var a := _action(Kind.ROOK_STEP, m)
+		if card.kind == ChaosGame.Card.ROOK_STEP or card.kind == ChaosGame.Card.SIDE_STEP:
+			var steps := g.rook_step_moves() if card.kind == ChaosGame.Card.ROOK_STEP else g.sidestep_moves()
+			for m in steps:
+				var a := _action(Kind.ROOK_STEP if card.kind == ChaosGame.Card.ROOK_STEP else Kind.SIDE_STEP, m)
 				a.card_id = card.id
 				a.card_kind = card.kind
 				_queue.append(a)
+		elif card.kind == ChaosGame.Card.RIFT:
+			var pr := g.preview_rift(card.id)
+			if pr == null:
+				continue
+			for m in pr.legal_moves():
+				var a := _action(Kind.RIFT, m)
+				a.card_id = card.id
+				a.card_kind = card.kind
+				_queue.append(a)
+		elif card.kind == ChaosGame.Card.BARRIER:
+			for sq in barrier_candidates(g, _me):
+				var pb := g.preview_barrier(card.id, sq)
+				if pb == null:
+					continue
+				for m in pb.legal_moves():
+					var a := _action(Kind.BARRIER, m)
+					a.card_id = card.id
+					a.card_kind = card.kind
+					a.target = sq
+					_queue.append(a)
 		else:
 			var pv := g.preview_resize(card.id)
 			if pv == null:
@@ -235,11 +267,46 @@ func _build_candidates() -> void:
 				a.item_kind = ChaosGame.Item.HAMMER
 				a.target = t
 				_queue.append(a)
-	if g.item_status(ChaosGame.Item.ASHTRAY).ok:
+	for kind in [ChaosGame.Item.ASHTRAY, ChaosGame.Item.CUFFS]:
+		if not g.item_status(kind).ok:
+			continue
 		for m in g.legal_moves():
 			var a := _action(Kind.ITEM, m)
-			a.item_kind = ChaosGame.Item.ASHTRAY
+			a.item_kind = kind
 			_queue.append(a)
+
+
+## Клетки, которые бот рассматривает для «Барьера»: пустые клетки рядом с
+## чужим королём (отнять поле) и на лучах от чужих дальнобойных фигур к
+## своему королю (закрыть линию). Полный перебор всех клеток слишком дорог.
+static func barrier_candidates(g: ChaosGame, me: int) -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	var them := 1 - me
+	var ek := g.king_square(them)
+	if ek != ChessMove.NO_SQUARE:
+		for d in ChessGame.KING_STEPS:
+			var s: Vector2i = ek + d
+			if g.in_bounds(s) and g.piece_at(s) == ChessGame.EMPTY and s not in out:
+				out.append(s)
+	var mk := g.king_square(me)
+	if mk != ChessMove.NO_SQUARE:
+		for d in ChessGame.ROOK_DIRS + ChessGame.BISHOP_DIRS:
+			var ray: Array[Vector2i] = []
+			var s: Vector2i = mk + d
+			while g.in_bounds(s):
+				var p := g.piece_at(s)
+				if p == ChessGame.EMPTY:
+					ray.append(s)
+				else:
+					var t := absi(p)
+					var diag: bool = d.x != 0 and d.y != 0
+					if ChessGame.color_of(p) == them and (t == Q or (t == R and not diag) or (t == B and diag)):
+						for r in ray:
+							if r not in out:
+								out.append(r)
+					break
+				s += d
+	return out
 
 
 static func _move_key(from: Vector2i, to: Vector2i, promo: int) -> String:
@@ -257,9 +324,17 @@ func _simulate(a: Dictionary) -> ChaosGame:
 			ok = c.apply_resize_card(a.card_id, a.from, a.to, a.promotion)
 		Kind.ROOK_STEP:
 			ok = c.apply_rook_step(a.card_id, a.from, a.to)
+		Kind.SIDE_STEP:
+			ok = c.apply_sidestep(a.card_id, a.from, a.to)
+		Kind.BARRIER:
+			ok = c.apply_barrier_card(a.card_id, a.target, a.from, a.to, a.promotion)
+		Kind.RIFT:
+			ok = c.apply_rift_card(a.card_id, a.from, a.to, a.promotion)
 		Kind.ITEM:
 			if a.item_kind == ChaosGame.Item.HAMMER:
 				ok = c.apply_item(ChaosGame.Item.HAMMER, a.target, a.from, a.to, a.promotion)
+			elif a.item_kind == ChaosGame.Item.CUFFS:
+				ok = c.apply_item(ChaosGame.Item.CUFFS, ChessMove.NO_SQUARE, a.from, a.to, a.promotion)
 			else:
 				# Исход «Пепельницы» не подбирается: обычный ход, минус одна
 				# заглушка из руки соперника, минус копия предмета.
@@ -282,12 +357,14 @@ func _evaluate(a: Dictionary) -> void:
 		a.mate = true
 	s += int(_noise.get(_move_key(a.from, a.to, a.promotion), 0)) if a.kind != Kind.RESIZE else 0
 	match a.kind:
-		Kind.RESIZE, Kind.ROOK_STEP:
+		Kind.RESIZE, Kind.ROOK_STEP, Kind.SIDE_STEP, Kind.BARRIER, Kind.RIFT:
 			s -= CARD_COST
 		Kind.ITEM:
 			s -= ITEM_COST
 			if a.item_kind == ChaosGame.Item.ASHTRAY:
 				s += ashtray_value(_base, _me)
+			elif a.item_kind == ChaosGame.Item.CUFFS:
+				s += cuffs_value(_base, _me)
 	a.score = s
 
 
@@ -302,6 +379,15 @@ static func ashtray_value(g: ChaosGame, me: int) -> int:
 	if n == 1 and active:
 		v += ASHTRAY_LAST_CARD
 	return v
+
+
+## Польза «Наручников»: соперник не сожжёт карту «Пепельницей» в ответ.
+## Оценивается тем, что «Пепельница» дала бы ему против моей руки.
+static func cuffs_value(g: ChaosGame, me: int) -> int:
+	var them := 1 - me
+	if g.item_count(them, ChaosGame.Item.ASHTRAY) <= 0:
+		return 0
+	return int(ashtray_value(g, them) * CUFFS_SHARE)
 
 
 ## Проверка лучших вариантов: нет ли у соперника мата в один ход.
@@ -491,13 +577,14 @@ static func min_attacker(g: ChessGame, sq: Vector2i, by: int, skip: Vector2i) ->
 	var w := g.width
 	var b := g.board
 	var sign := 1 if by == ChessGame.WHITE else -1
+	var rift := g.has_rift()
 	for dx in [-1, 1]:
 		var s := Vector2i(sq.x + dx, sq.y - sign)
-		if g.in_bounds(s) and s != skip and b[s.y * w + s.x] == sign * P:
+		if g.in_bounds(s) and s != skip and b[s.y * w + s.x] == sign * P and not (rift and ChessGame.crosses_rift(s, sq)):
 			return VALUES[P]
 	for d in ChessGame.KNIGHT_STEPS:
 		var s: Vector2i = sq + d
-		if g.in_bounds(s) and s != skip and b[s.y * w + s.x] == sign * N:
+		if g.in_bounds(s) and s != skip and b[s.y * w + s.x] == sign * N and not (rift and ChessGame.crosses_rift(s, sq)):
 			return VALUES[N]
 	var best := 0
 	for d in ChessGame.BISHOP_DIRS:
@@ -516,7 +603,7 @@ static func min_attacker(g: ChessGame, sq: Vector2i, by: int, skip: Vector2i) ->
 		return best
 	for d in ChessGame.KING_STEPS:
 		var s: Vector2i = sq + d
-		if g.in_bounds(s) and s != skip and b[s.y * w + s.x] == sign * K:
+		if g.in_bounds(s) and s != skip and b[s.y * w + s.x] == sign * K and not (rift and ChessGame.crosses_rift(s, sq)):
 			return VALUES[K]
 	return 0
 
@@ -525,7 +612,10 @@ static func min_attacker(g: ChessGame, sq: Vector2i, by: int, skip: Vector2i) ->
 ## всё равно закрывает луч, но сама не считается.
 static func _first_on_ray(g: ChessGame, sq: Vector2i, d: Vector2i, skip: Vector2i) -> int:
 	var s: Vector2i = sq + d
+	var rift := g.has_rift()
 	while g.in_bounds(s):
+		if g.is_barrier(s) or (rift and ChessGame.crosses_rift(s - d, s)):
+			return 0
 		var p := g.board[s.y * g.width + s.x]
 		if p != ChessGame.EMPTY:
 			return 0 if s == skip else p
@@ -553,6 +643,12 @@ static func apply_action(action: Dictionary, game: ChaosGame) -> bool:
 			return game.apply_resize_card(action.card_id, action.from, action.to, action.promotion)
 		Kind.ROOK_STEP:
 			return game.apply_rook_step(action.card_id, action.from, action.to)
+		Kind.SIDE_STEP:
+			return game.apply_sidestep(action.card_id, action.from, action.to)
+		Kind.BARRIER:
+			return game.apply_barrier_card(action.card_id, action.target, action.from, action.to, action.promotion)
+		Kind.RIFT:
+			return game.apply_rift_card(action.card_id, action.from, action.to, action.promotion)
 		Kind.ITEM:
 			return game.apply_item(action.item_kind, action.target, action.from, action.to, action.promotion)
 	return false
@@ -564,7 +660,9 @@ static func describe(action: Dictionary) -> String:
 		return "нет хода"
 	var mv := "%s→%s" % [ChessMove.square_name(action.from), ChessMove.square_name(action.to)]
 	match int(action.kind):
-		Kind.RESIZE, Kind.ROOK_STEP:
+		Kind.BARRIER:
+			return "«%s» на %s + %s" % [ChaosGame.CARD_NAMES[action.card_kind], ChessMove.square_name(action.target), mv]
+		Kind.RESIZE, Kind.ROOK_STEP, Kind.SIDE_STEP, Kind.RIFT:
 			return "«%s» + %s" % [ChaosGame.CARD_NAMES[action.card_kind], mv]
 		Kind.ITEM:
 			return "«%s» + %s" % [ChaosGame.ITEM_NAMES[action.item_kind], mv]

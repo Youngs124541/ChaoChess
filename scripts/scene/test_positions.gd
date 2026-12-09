@@ -5,7 +5,8 @@ extends RefCounted
 ## Позиции этапа 1 играются с пустыми руками (результаты те же, что раньше);
 ## позиции карт задают руки явно: "hands": [[белые], [чёрные]].
 ## Во всех позициях у игроков полный запас предметов (2 «Молотка» и
-## 2 «Пепельницы»), если не задано "stock". Позиции предметов (14, 15)
+## 2 «Пепельницы»), если не задано "stock". Позиции этапа 6А (16–19)
+## используют тестовую раздачу ChaosGame.test_stock() — плюс «Наручники». Позиции предметов (14, 15)
 ## воспроизводимы: "item_seed" фиксирует случайность, "hammer" — набор целей.
 
 const LIST := [
@@ -44,4 +45,21 @@ const LIST := [
 		"hands": [[ChaosGame.Card.ROOK_STEP, ChaosGame.Card.SHRINK, ChaosGame.Card.SHRINK], [ChaosGame.Card.EXPAND]],
 		"item_seed": 15,
 		"hint": "P (или «Пепельница») → ферзь g6 → f7 → Enter. У чёрных сгорает единственная карта — пат"},
+	# Этап 6А: три карты разной редкости в руке белых и «Наручники» в запасе.
+	{"name": "«Боковой шаг» открывает мат", "fen": "k7/1p6/2N5/8/P7/8/8/R6K w - - 0 1",
+		"hands": [[ChaosGame.Card.SIDE_STEP, ChaosGame.Card.BARRIER, ChaosGame.Card.RIFT], [ChaosGame.Card.EXPAND, ChaosGame.Card.ROOK_STEP, ChaosGame.Card.SHRINK]],
+		"item_seed": 16, "stock": ChaosGame.TEST_STOCK,
+		"hint": "H → «Боковой шаг» → пешка a4 → b4 → Enter. Ладья a1 даёт мат"},
+	{"name": "«Барьер» отнимает последнее поле", "fen": "7k/6p1/8/8/8/8/8/R5K1 w - - 0 1",
+		"hands": [[ChaosGame.Card.BARRIER, ChaosGame.Card.SIDE_STEP, ChaosGame.Card.RIFT], [ChaosGame.Card.EXPAND, ChaosGame.Card.ROOK_STEP, ChaosGame.Card.SHRINK]],
+		"item_seed": 17, "stock": ChaosGame.TEST_STOCK,
+		"hint": "H → «Барьер» → клетка h7 → ладья a1 → a8 → Enter. Мат"},
+	{"name": "«Раскол поля» против вилки", "fen": "4k3/8/2p5/3n4/8/2R1Q3/8/4K3 w - - 0 1",
+		"hands": [[ChaosGame.Card.RIFT, ChaosGame.Card.SIDE_STEP, ChaosGame.Card.BARRIER], [ChaosGame.Card.EXPAND, ChaosGame.Card.ROOK_STEP, ChaosGame.Card.ROOK_STEP]],
+		"item_seed": 18, "stock": ChaosGame.TEST_STOCK,
+		"hint": "H → «Раскол поля» → король e1 → d1 → Enter. Конь d5 не достанет ладью и ферзя через щель"},
+	{"name": "«Наручники» на перчатках", "fen": "r3k2r/ppp2ppp/2n5/3pp3/3PP3/2N5/PPP2PPP/R3K2R w KQkq - 0 6",
+		"hands": [[ChaosGame.Card.SIDE_STEP, ChaosGame.Card.BARRIER, ChaosGame.Card.RIFT], [ChaosGame.Card.EXPAND, ChaosGame.Card.ROOK_STEP, ChaosGame.Card.SHRINK]],
+		"item_seed": 19, "stock": ChaosGame.TEST_STOCK,
+		"hint": "C (или «Наручники») → пешка a2 → a3 → Enter. Предметы чёрных закрыты на их ход"},
 ]

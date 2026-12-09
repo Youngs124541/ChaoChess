@@ -17,6 +17,17 @@ func _draw() -> void:
 			_hammer(c, u)
 		ChaosGame.Item.ASHTRAY:
 			_ashtray(c, u)
+		ChaosGame.Item.CUFFS:
+			_cuffs(c, u)
+
+
+## «Наручники»: два браслета и звено между ними.
+func _cuffs(c: Vector2, u: float) -> void:
+	for side in [-1.0, 1.0]:
+		var o := c + Vector2(side * u * 2.2, u * 0.6)
+		draw_arc(o, u * 1.9, 0.0, TAU, 28, color, u * 0.8)
+		draw_rect(Rect2(o + Vector2(-side * u * 1.9 - u * 0.5, -u * 0.6), Vector2(u * 1.0, u * 1.2)), color)
+	draw_arc(c + Vector2(0, -u * 0.2), u * 0.7, 0.0, TAU, 16, color.lightened(0.3), u * 0.45)
 
 
 func _hammer(c: Vector2, u: float) -> void:

@@ -4,7 +4,8 @@ extends RefCounted
 ## поэтому все поля уже согласованы с позицией, в которой ход легален.
 
 ## ROOK_STEP — диагональный шаг ладьи по карте «Косой шаг».
-enum Flag { NORMAL, DOUBLE_PUSH, EN_PASSANT, CASTLE_KING, CASTLE_QUEEN, ROOK_STEP }
+## SIDE_STEP — шаг пешки вбок по карте «Боковой шаг».
+enum Flag { NORMAL, DOUBLE_PUSH, EN_PASSANT, CASTLE_KING, CASTLE_QUEEN, ROOK_STEP, SIDE_STEP }
 
 const NO_SQUARE := Vector2i(-1, -1)
 
@@ -42,6 +43,9 @@ var item_target_name := ""
 var item_target_piece := 0
 ## «Пепельница»: размер руки соперника после сжигания. Вид карты не хранится.
 var hand_after := -1
+## «Барьер»: клетка преграды (координаты доски хода) и её устойчивое имя.
+var effect_square: Vector2i = NO_SQUARE
+var effect_square_name := ""
 
 
 func has_item() -> bool:
