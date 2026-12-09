@@ -108,24 +108,26 @@ def _ember_ash():
     return mat
 
 
+ASH_TOP = 0.15  # верх горки пепла в центре; сюда падает сжигаемая карта
+
+
 def _ash_heap():
-    """Горка пепла чуть в стороне от центра (знак на дне виден) и хлопья."""
-    import bmesh
+    """Горка пепла на всё дно: от стенок чаши (r≈0.31) плавно к вершине в
+    центре, неровная поверхность, сверху — хлопья."""
     mat = _ember_ash()
-    bm = bmesh.new()
-    bmesh.ops.create_uvsphere(bm, u_segments=48, v_segments=20, radius=1.0)
-    for v in bm.verts:
-        v.co.x *= 0.17
-        v.co.y *= 0.14
-        v.co.z = max(v.co.z, -0.05) * 0.035
-    heap = L.bm_to_object("AshHeap", bm, mat=mat)
-    heap.location = (0.07, -0.05, FLOOR_Z + 0.004)
-    L.apply_transform(heap)
-    L.displace_noise(heap, 0.03, 0.022)
+    prof = [(0.0, ASH_TOP), (0.06, ASH_TOP - 0.004), (0.12, ASH_TOP - 0.012),
+            (0.18, ASH_TOP - 0.024), (0.24, ASH_TOP - 0.036), (0.29, 0.105),
+            (0.318, 0.098), (0.31, FLOOR_Z + 0.002), (0.0, FLOOR_Z + 0.002)]
+    heap = L.lathe("AshHeap", prof, segments=64, mat=mat)
+    L.subdivide(heap, 2)
+    L.displace_noise(heap, 0.022, 0.035)
     parts = [heap]
-    for i, (x, y, r) in enumerate([(-0.12, 0.1, 0.035), (-0.05, 0.17, 0.025), (0.18, 0.1, 0.03),
-                                   (-0.17, -0.06, 0.028), (0.02, -0.19, 0.03)]):
-        f = L.box("Flake%d" % i, (r * 1.4, r, 0.005), (x, y, FLOOR_Z + 0.008), mat=mat)
+    for i, (x, y, r) in enumerate([(-0.12, 0.1, 0.035), (-0.05, 0.19, 0.025), (0.18, 0.1, 0.03),
+                                   (-0.19, -0.06, 0.028), (0.02, -0.2, 0.03), (0.1, -0.08, 0.026),
+                                   (-0.08, -0.12, 0.022), (0.22, -0.12, 0.024)]):
+        rr = (x * x + y * y) ** 0.5
+        z = ASH_TOP - 0.036 * (rr / 0.24) ** 2 + 0.006
+        f = L.box("Flake%d" % i, (r * 1.4, r, 0.005), (x, y, z), mat=mat)
         f.rotation_euler = (0.1 * i, 0.15, i * 1.3)
         L.apply_transform(f)
         parts.append(f)
@@ -148,7 +150,7 @@ def build():
     for c in list(heap.users_collection):
         c.objects.unlink(heap)
     col.objects.link(heap)
-    L.empty("Bowl", BOWL, col)
+    L.empty("Bowl", (0.0, 0.0, ASH_TOP), col)
     return [obj]
 
 
