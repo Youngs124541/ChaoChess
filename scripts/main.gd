@@ -12,6 +12,13 @@ extends Node3D
 ## Предметы (этап 3): режим ITEM. «Молоток» — сначала цель из зафиксированного
 ## набора, затем обычный ход; «Пепельница» — только обычный ход. Предмет,
 ## эффект и ход применяются одной операцией ChaosGame.apply_item().
+##
+## Матч (этап 4): ChaosMatch хранит счёт, номер раунда, руки следующей
+## раздачи и выбор между раундами; партия раунда — по-прежнему `game`.
+## Итог раунда фиксируется после анимации последнего хода (_sync_match),
+## дальше MatchOverlay ведёт по экранам: итог → передача → выбор карт → …
+## Режим тестовых позиций (F2, --position=N) играет отдельной партией:
+## партия матча откладывается и возвращается по F1 без изменения счёта.
 
 enum Mode { NORMAL, RESIZE_PREVIEW, ROOK_STEP, ITEM }
 
@@ -72,6 +79,17 @@ var position_index := 0
 ## Перчатка, которая делала последний ход чёрных (для тестов и отладки).
 var active_glove: Glove
 
+## Матч до трёх матов и его экраны между раундами.
+var match_state := ChaosMatch.new()
+var overlay: MatchOverlay
+## Режим тестовых позиций: результаты не меняют счёт матча.
+var sandbox := false
+## Партия матча, отложенная на время тестовых позиций.
+var _match_game: ChaosGame = null
+var _cli_position := false
+## Начальный счёт из командной строки (--score=2:2), применяется к первому матчу.
+var _forced_score: Array = []
+
 var _tween: Tween
 var _shot_path := ""
 var _shot_ms := -1
@@ -96,9 +114,22 @@ func _ready() -> void:
 	hud.action_confirmed.connect(confirm_card_action)
 	hud.action_cancelled.connect(cancel_card_mode)
 	hud.item_chosen.connect(choose_item)
+	overlay = MatchOverlay.new()
+	overlay.name = "MatchOverlay"
+	add_child(overlay)
+	overlay.continue_requested.connect(continue_after_result)
+	overlay.ready_confirmed.connect(confirm_handoff)
+	overlay.keep_chosen.connect(choose_keep_card)
+	overlay.redraw_chosen.connect(choose_redraw)
+	overlay.new_match_requested.connect(_on_match_over_new_match)
+	overlay.new_match_confirmed.connect(confirm_new_match)
+	overlay.new_match_cancelled.connect(cancel_new_match)
 	_deal_rng.randomize()
 	_parse_args()
-	new_round()
+	if _cli_position:
+		load_test_position(position_index)
+	else:
+		start_new_match()
 	if not _play_queue.is_empty():
 		move_animation_finished.connect(_play_next_scripted)
 		_play_next_scripted.call_deferred()
@@ -120,7 +151,28 @@ func _fit_camera() -> void:
 
 # --- Раунд ------------------------------------------------------------------------
 
+## Новый раунд тестовой позиции (R, кнопка «Новый раунд»). В матче
+## перезапуск раунда невозможен: R открывает подтверждение нового матча.
 func new_round() -> void:
+	if not sandbox:
+		request_new_match()
+		return
+	_reset_view()
+	var entry: Dictionary = TestPositions.LIST[position_index]
+	var hands := _round_hands(entry)
+	game.setup(entry.fen, hands[0], hands[1], entry.get("stock", ChaosGame.full_stock()))
+	var seed: int = item_seed if item_seed >= 0 else int(entry.get("item_seed", -1))
+	game.seed_items(seed)
+	var offer: Array = forced_hammer if not forced_hammer.is_empty() else entry.get("hammer", [])
+	if not offer.is_empty():
+		game.set_hammer_candidates(offer)
+	_show_game()
+	_refresh_match_ui()
+
+
+## Сбрасывает всё временное на сцене: анимацию, показанные карты и
+## предметы, режим карты, выбор, превращение.
+func _reset_view() -> void:
 	if _tween and _tween.is_valid():
 		_tween.kill()
 	busy = false
@@ -136,14 +188,11 @@ func new_round() -> void:
 	_reset_item_choice()
 	hand_open = false
 	hud.hide_action()
-	var entry: Dictionary = TestPositions.LIST[position_index]
-	var hands := _round_hands(entry)
-	game.setup(entry.fen, hands[0], hands[1], entry.get("stock", ChaosGame.full_stock()))
-	var seed: int = item_seed if item_seed >= 0 else int(entry.get("item_seed", -1))
-	game.seed_items(seed)
-	var offer: Array = forced_hammer if not forced_hammer.is_empty() else entry.get("hammer", [])
-	if not offer.is_empty():
-		game.set_hammer_candidates(offer)
+
+
+## Строит доску, фигуры и перчатки по текущей партии.
+func _show_game() -> void:
+	hud.result_enabled = sandbox
 	board.build_for(game)
 	for g in [glove_left, glove_right]:
 		g.idle = true
@@ -155,10 +204,17 @@ func new_round() -> void:
 	board.sync_from(game)
 	_clear_selection()
 	_refresh()
+
+
+func _update_info() -> void:
+	if not sandbox:
+		hud.set_info("ЛКМ — фигура и клетка   H — мои карты   M — Молоток   P — Пепельница   Enter — подтвердить   ПКМ / Esc — отмена   R — новый матч   F2 — тестовые позиции")
+		return
+	var entry: Dictionary = TestPositions.LIST[position_index]
 	if position_index == 0:
-		hud.set_info("ЛКМ — фигура и клетка   H — мои карты   M — Молоток   P — Пепельница   Enter — подтвердить   ПКМ / Esc — отмена   R — новый раунд   F2 — тесты")
+		hud.set_info("Тестовый раунд с начальной расстановкой (вне матча)   R — заново   F2 — следующая позиция   F1 — вернуться к матчу")
 	else:
-		hud.set_info("Тестовая позиция %d/%d: %s. %s   (F2 — следующая, F1 — обычная партия, R — заново)" % [
+		hud.set_info("Тестовая позиция %d/%d: %s. %s   (F2 — следующая, F1 — к матчу, R — заново)" % [
 			position_index, TestPositions.LIST.size() - 1, entry.name, entry.hint])
 
 
@@ -174,20 +230,198 @@ func _round_hands(entry: Dictionary) -> Array:
 	return [[], []]
 
 
+## Тестовая позиция (F2, --position=N): отдельная партия вне матча.
+## Партия матча откладывается целиком и возвращается по F1.
 func load_test_position(index: int) -> void:
+	overlay.close_confirm()
+	if not sandbox:
+		match_state.conceal()
+		_match_game = game
+		game = ChaosGame.new()
+		sandbox = true
 	position_index = posmod(index, TestPositions.LIST.size())
 	new_round()
+
+
+# --- Матч ---------------------------------------------------------------------------
+
+## Новый матч: счёт 0:0, раунд 1, новая раздача, классическая позиция.
+func start_new_match() -> void:
+	overlay.close_confirm()
+	sandbox = false
+	_match_game = null
+	position_index = 0
+	match_state.new_match(forced_hands)
+	if _forced_score.size() == 2:
+		match_state.set_score(_forced_score[0], _forced_score[1])
+		_forced_score = []
+	_start_match_round()
+
+
+## Раунд матча: классическая 8×8, руки из матча, 2 активации, 2+2 предмета.
+## Партия создаётся заново, поэтому история, права, отметки «Молотка»
+## и прочие временные эффекты прошлого раунда не переносятся.
+func _start_match_round() -> void:
+	_reset_view()
+	game = ChaosGame.new()
+	match_state.setup_round(game)
+	game.seed_items(item_seed)
+	if not forced_hammer.is_empty() and match_state.round_number == 1:
+		game.set_hammer_candidates(forced_hammer)
+	_show_game()
+	_refresh_match_ui()
+
+
+## F1: вернуться из тестовых позиций к отложенному матчу в том же состоянии.
+func return_to_match() -> void:
+	if not sandbox:
+		return
+	sandbox = false
+	position_index = 0
+	if _match_game == null:
+		start_new_match()
+		return
+	_reset_view()
+	game = _match_game
+	_match_game = null
+	_show_game()
+	_sync_match()
+	_refresh_match_ui()
+
+
+## Фиксирует итог раунда в матче (ровно один раз; в тестовых позициях — никогда).
+func _sync_match() -> void:
+	if sandbox or busy:
+		return
+	if match_state.record_result(game):
+		_refresh_match_ui()
+		_refresh()
+
+
+## Ввод в доску закрыт: открыт экран матча или подтверждение.
+func is_board_locked() -> bool:
+	return overlay.is_open() or (not sandbox and not match_state.is_playing())
+
+
+func _refresh_match_ui() -> void:
+	hud.result_enabled = sandbox
+	_update_info()
+	if sandbox:
+		overlay.show_for(null)
+		hud.visible = true
+		hud.set_match_line("Тестовая позиция — вне матча", "Счёт матча не меняется (F1)")
+		return
+	var ph := match_state.phase
+	hud.set_match_line("Матч до %d матов · раунд %d" % [ChaosMatch.TARGET_SCORE, match_state.round_number], match_state.score_text())
+	# Передача и выбор: стол и руки закрыты шторкой, HUD скрыт целиком.
+	hud.visible = ph != ChaosMatch.Phase.HANDOFF and ph != ChaosMatch.Phase.CHOOSING
+	var reason := Hud.result_reason(game) if ph == ChaosMatch.Phase.ROUND_RESULT or ph == ChaosMatch.Phase.MATCH_OVER else ""
+	overlay.show_for(match_state, reason)
+	_refresh_hands()
+
+
+## «К выбору карт»: от итога раунда к закрытой передаче управления белым.
+func continue_after_result() -> bool:
+	if sandbox or overlay.is_confirm_open() or not match_state.begin_handoff():
+		return false
+	_refresh_match_ui()
+	return true
+
+
+## Игрок, которому передали устройство, подтвердил готовность.
+func confirm_handoff() -> bool:
+	if sandbox or overlay.is_confirm_open() or not match_state.confirm_ready():
+		return false
+	_refresh_match_ui()
+	return true
+
+
+func choose_keep_card(card_id: int) -> bool:
+	if sandbox or overlay.is_confirm_open() or not match_state.choose_keep(card_id):
+		return false
+	_after_match_choice()
+	return true
+
+
+func choose_redraw() -> bool:
+	if sandbox or overlay.is_confirm_open() or not match_state.choose_redraw():
+		return false
+	_after_match_choice()
+	return true
+
+
+## После выбора экран сразу перестраивается: названия карт и выбор исчезают.
+## Когда выбрали оба, матч уже добрал карты — начинается следующий раунд.
+func _after_match_choice() -> void:
+	if match_state.is_playing():
+		_start_match_round()
+	else:
+		_refresh_match_ui()
+
+
+## R в матче: подтверждение нового матча. Отмена возвращает всё как было.
+func request_new_match() -> void:
+	if sandbox:
+		return
+	overlay.open_confirm(match_state)
+
+
+func confirm_new_match() -> void:
+	if sandbox or not overlay.is_confirm_open():
+		return
+	start_new_match()
+
+
+func cancel_new_match() -> void:
+	overlay.close_confirm()
+
+
+func _on_match_over_new_match() -> void:
+	if not sandbox and match_state.phase == ChaosMatch.Phase.MATCH_OVER and not overlay.is_confirm_open():
+		start_new_match()
+
+
+## Клавиши экранов матча. true — событие обработано.
+func _match_key(keycode: int) -> bool:
+	if overlay.is_confirm_open():
+		match keycode:
+			KEY_ESCAPE: cancel_new_match()
+		return true
+	if sandbox or match_state.is_playing():
+		return false
+	match keycode:
+		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+			match match_state.phase:
+				ChaosMatch.Phase.ROUND_RESULT: continue_after_result()
+				ChaosMatch.Phase.HANDOFF: confirm_handoff()
+				ChaosMatch.Phase.MATCH_OVER: _on_match_over_new_match()
+				ChaosMatch.Phase.CHOOSING:
+					if match_state.visible_hand(match_state.chooser).is_empty():
+						choose_redraw()
+		KEY_1, KEY_2, KEY_3:
+			var cards := match_state.visible_hand(match_state.chooser)
+			var i: int = keycode - KEY_1
+			if i < cards.size():
+				choose_keep_card(cards[i].id)
+		KEY_0:
+			if match_state.phase == ChaosMatch.Phase.CHOOSING:
+				choose_redraw()
+		KEY_R: request_new_match()
+		KEY_F2: load_test_position(1)
+	return true
 
 
 # --- Ввод --------------------------------------------------------------------------
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
+		if _match_key(event.keycode):
+			return
 		match event.keycode:
-			KEY_R: new_round()
+			KEY_R: new_round()  # в матче — подтверждение нового матча
 			KEY_ESCAPE: _deselect()
-			KEY_F1: load_test_position(0)
-			KEY_F2: load_test_position(position_index + 1)
+			KEY_F1: return_to_match()
+			KEY_F2: load_test_position(position_index + 1 if sandbox else 1)
 			KEY_H, KEY_TAB: toggle_hand()
 			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE: confirm_card_action()
 			KEY_M: choose_item(ChaosGame.Item.HAMMER)
@@ -198,6 +432,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				if hand_open and i < h.size():
 					choose_card(h[i].id)
 	elif event is InputEventMouseButton and event.pressed:
+		if is_board_locked():
+			return
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			click_screen(event.position)
 		elif event.button_index == MOUSE_BUTTON_RIGHT:
@@ -213,7 +449,7 @@ func click_screen(screen_pos: Vector2) -> void:
 
 
 func can_accept_input() -> bool:
-	return not busy and not game.is_over() and not hud.is_promotion_open()
+	return not busy and not game.is_over() and not hud.is_promotion_open() and not is_board_locked()
 
 
 ## Партия, по которой строится доска: копия просмотра или сама партия.
@@ -300,7 +536,7 @@ func _select(s: Vector2i) -> void:
 ## Esc / ПКМ: закрыть выбор превращения, иначе выйти из режима карты,
 ## иначе снять выбор фигуры.
 func _deselect() -> void:
-	if busy:
+	if busy or is_board_locked():
 		return
 	if hud.is_promotion_open():
 		hud.show_promotion(false)
@@ -404,7 +640,7 @@ func cancel_card_mode() -> void:
 ## Подтверждение: карта (или предмет) и ход применяются вместе.
 ## Повторный вызов ничего не делает.
 func confirm_card_action() -> bool:
-	if busy or mode == Mode.NORMAL or pending == null or game.is_over() or hud.is_promotion_open():
+	if busy or mode == Mode.NORMAL or pending == null or game.is_over() or hud.is_promotion_open() or is_board_locked():
 		return false
 	if mode == Mode.ITEM:
 		return _confirm_item()
@@ -495,7 +731,7 @@ func _remove_item_props() -> void:
 
 ## Применяет легальный ход и запускает анимацию. Ввод заблокирован до конца.
 func execute_move(m: ChessMove) -> bool:
-	if busy or game.is_over():
+	if busy or game.is_over() or is_board_locked():
 		return false
 	if mode != Mode.NORMAL:
 		return false
@@ -764,6 +1000,7 @@ func _finish_move() -> void:
 		board.build_for(game)
 	board.sync_from(game)
 	_refresh()
+	_sync_match()
 	move_animation_finished.emit()
 
 
@@ -873,6 +1110,7 @@ func _parse_args() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--position="):
 			position_index = posmod(arg.get_slice("=", 1).to_int(), TestPositions.LIST.size())
+			_cli_position = true
 		elif arg.begins_with("--play="):
 			_play_queue = arg.get_slice("=", 1).split(" ", false)
 		elif arg.begins_with("--screenshot="):
@@ -881,6 +1119,11 @@ func _parse_args() -> void:
 			_shot_ms = arg.get_slice("=", 1).to_int()
 		elif arg.begins_with("--seed="):
 			_deal_rng.seed = arg.get_slice("=", 1).to_int()
+			match_state.seed_deal(arg.get_slice("=", 1).to_int())
+		elif arg.begins_with("--score="):
+			var sc := arg.get_slice("=", 1).split(":")
+			if sc.size() == 2:
+				_forced_score = [sc[0].to_int(), sc[1].to_int()]
 		elif arg.begins_with("--hands="):
 			forced_hands = parse_hands(arg.get_slice("=", 1))
 		elif arg.begins_with("--item-seed="):
@@ -914,6 +1157,9 @@ func _play_next_scripted() -> void:
 	_play_queue.remove_at(0)
 	if u == "hand":
 		toggle_hand()
+		_play_next_scripted.call_deferred()
+		return
+	if _play_match_step(u):
 		_play_next_scripted.call_deferred()
 		return
 	var parts := u.split(":")
@@ -954,6 +1200,44 @@ func _play_next_scripted() -> void:
 		push_error("Scripted move is illegal: " + u)
 		return
 	execute_move(m)
+
+
+## Шаги экранов матча: "next" — к выбору карт, "ready" — подтвердить передачу,
+## "keep:2" — оставить вторую карту (или "keep:R" — первую карту вида),
+## "redraw" — сбросить всё и взять три (и добор при пустой руке),
+## "newmatch" — кнопка «Новый матч», "R" — открыть подтверждение, "cancel" — отмена.
+func _play_match_step(u: String) -> bool:
+	var ok := true
+	if u == "next":
+		ok = continue_after_result()
+	elif u == "ready":
+		ok = confirm_handoff()
+	elif u == "redraw":
+		ok = choose_redraw()
+	elif u == "newmatch":
+		ok = match_state.phase == ChaosMatch.Phase.MATCH_OVER
+		_on_match_over_new_match()
+	elif u == "R":
+		request_new_match()
+	elif u == "cancel":
+		cancel_new_match()
+	elif u.begins_with("keep:"):
+		var arg := u.get_slice(":", 1)
+		var cards := match_state.visible_hand(match_state.chooser)
+		var id := -1
+		if arg.is_valid_int():
+			var i := arg.to_int() - 1
+			id = cards[i].id if i >= 0 and i < cards.size() else -1
+		else:
+			for c in cards:
+				if id < 0 and c.kind == "ESR".find(arg.to_upper()):
+					id = c.id
+		ok = choose_keep_card(id)
+	else:
+		return false
+	if not ok:
+		push_error("Scripted match step is unavailable: " + u)
+	return true
 
 
 ## "M:b6:a1a8" — «Молоток» на b6, затем ход; "A:g6f7" — «Пепельница» и ход.

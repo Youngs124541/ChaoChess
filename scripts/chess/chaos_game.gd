@@ -126,8 +126,13 @@ func seed_items(seed := -1) -> void:
 ## Случайная раздача: HAND_SIZE карт каждому, виды равновероятны, повторы
 ## допустимы. seed < 0 — непредсказуемая раздача.
 static func random_kinds(rng: RandomNumberGenerator) -> Array:
+	return draw_kinds(rng, HAND_SIZE)
+
+
+## n случайных карт из общего пула (этап 4: добор между раундами матча).
+static func draw_kinds(rng: RandomNumberGenerator, n: int) -> Array:
 	var out := []
-	for i in HAND_SIZE:
+	for i in n:
 		out.append(CARD_KINDS[rng.randi_range(0, CARD_KINDS.size() - 1)])
 	return out
 

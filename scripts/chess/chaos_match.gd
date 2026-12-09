@@ -1,0 +1,236 @@
+class_name ChaosMatch
+extends RefCounted
+## Матч до трёх матов (этап 4). Только данные и переходы, без узлов сцены.
+## Партия текущего раунда (ChaosGame) живёт отдельно: матч хранит счёт,
+## номер раунда, руки для следующей раздачи и выбор игроков между раундами.
+##
+## Переходы:
+##   PLAYING ──record_result()──▶ ROUND_RESULT ──begin_handoff()──▶ HANDOFF(белые)
+##   HANDOFF ──confirm_ready()──▶ CHOOSING ──choose_*()──▶ HANDOFF(чёрные) ──▶ CHOOSING
+##   CHOOSING(чёрные) ──choose_*()──▶ добор обоим ──▶ PLAYING (следующий раунд)
+##   PLAYING ──record_result() с третьим очком──▶ MATCH_OVER ──new_match()──▶ PLAYING
+## Каждый метод проверяет фазу, поэтому повторный вызов ничего не меняет.
+
+enum Phase { PLAYING, ROUND_RESULT, HANDOFF, CHOOSING, MATCH_OVER }
+## Что игрок делает с остатком руки.
+enum Choice { NONE, KEEP_ONE, REDRAW_ALL }
+
+const TARGET_SCORE := 3
+## Сколько карт добирает игрок, оставивший одну карту.
+const DRAW_AFTER_KEEP := 2
+
+const PHASE_NAMES := {
+	Phase.PLAYING: "игра",
+	Phase.ROUND_RESULT: "итог раунда",
+	Phase.HANDOFF: "передача управления",
+	Phase.CHOOSING: "выбор карт",
+	Phase.MATCH_OVER: "итог матча",
+}
+
+var phase: int = Phase.PLAYING
+## Очки [белые, чёрные].
+var score := [0, 0]
+## Номер текущего раунда, с 1.
+var round_number := 1
+## Победитель матча (WHITE/BLACK) или -1.
+var match_winner := -1
+## Итог последнего завершённого раунда: {"result", "winner", "round"} или пусто.
+var last_result := {}
+## Виды карт, с которыми начинается текущий раунд: [белые, чёрные].
+var round_hands := [[], []]
+## Остаток руки после раунда: [белые, чёрные], элементы {"id", "kind"} —
+## копия руки из партии, поэтому сыгранных и сожжённых карт в нём нет.
+var leftover := [[], []]
+## Выбор между раундами: [белые, чёрные], каждый {"choice", "keep_id", "keep_kind"}.
+var choices := [{}, {}]
+## Кто сейчас выбирает (или кому передают управление).
+var chooser := ChessGame.WHITE
+## Сколько очков начислено за весь матч — для проверки «ровно одно за раунд».
+var points_awarded := 0
+
+var rng := RandomNumberGenerator.new()
+var _scored_round := 0
+## Партия текущего раунда (id экземпляра): итог чужой или прошлой партии
+## не засчитывается. 0 — партия не привязана (тесты правил).
+var _round_game_id := 0
+
+
+func _init() -> void:
+	rng.randomize()
+
+
+## Воспроизводимая раздача (тесты, сценарии). seed < 0 — случайная.
+func seed_deal(seed := -1) -> void:
+	if seed < 0:
+		rng.randomize()
+	else:
+		rng.seed = seed
+
+
+## Новый матч: 0:0, раунд 1, новая раздача по правилам этапа 2.
+## first_hands — явные руки первого раунда (сценарии), иначе случайные.
+func new_match(first_hands: Array = []) -> void:
+	phase = Phase.PLAYING
+	score = [0, 0]
+	round_number = 1
+	match_winner = -1
+	last_result = {}
+	points_awarded = 0
+	_scored_round = 0
+	_round_game_id = 0
+	_clear_choices()
+	if first_hands.size() == 2:
+		round_hands = [first_hands[0].duplicate(), first_hands[1].duplicate()]
+	else:
+		round_hands = [ChaosGame.random_kinds(rng), ChaosGame.random_kinds(rng)]
+
+
+## Отладка и сценарии: начать с заданного счёта (например, 2:2).
+func set_score(white: int, black: int) -> void:
+	score = [clampi(white, 0, TARGET_SCORE - 1), clampi(black, 0, TARGET_SCORE - 1)]
+	round_number = score[0] + score[1] + 1
+
+
+## Готовит партию раунда: классическая позиция 8×8, руки раунда,
+## две активации и полный запас предметов (2 «Молотка» и 2 «Пепельницы»).
+## История, права, отметки и счётчики — только этого раунда.
+func setup_round(game: ChaosGame) -> bool:
+	_round_game_id = game.get_instance_id()
+	return game.setup(ChessGame.START_FEN, round_hands[0], round_hands[1], ChaosGame.full_stock())
+
+
+func is_playing() -> bool:
+	return phase == Phase.PLAYING
+
+
+## Нужен ли экран между раундами (ввод в доску закрыт).
+func is_between_rounds() -> bool:
+	return phase != Phase.PLAYING
+
+
+## Фиксирует итог раунда ровно один раз. Мат — +1 победителю, любая
+## ничья — без очков. Возвращает true только при первом вызове за раунд.
+func record_result(game: ChaosGame) -> bool:
+	if phase != Phase.PLAYING or game == null or not game.is_over() or game.is_preview:
+		return false
+	if _scored_round == round_number:
+		return false
+	if _round_game_id != 0 and game.get_instance_id() != _round_game_id:
+		return false
+	_scored_round = round_number
+	var winner := -1
+	if game.result == ChessGame.Result.CHECKMATE:
+		winner = game.winner
+		score[winner] += 1
+		points_awarded += 1
+	last_result = {"result": game.result, "winner": winner, "round": round_number}
+	for c in [ChessGame.WHITE, ChessGame.BLACK]:
+		leftover[c] = []
+		for card in game.hand(c):
+			leftover[c].append({"id": card.id, "kind": card.kind})
+	if winner >= 0 and score[winner] >= TARGET_SCORE:
+		match_winner = winner
+		phase = Phase.MATCH_OVER
+	else:
+		phase = Phase.ROUND_RESULT
+	return true
+
+
+## С экрана итога раунда — к передаче управления белым.
+func begin_handoff() -> bool:
+	if phase != Phase.ROUND_RESULT:
+		return false
+	choices = [{}, {}]
+	chooser = ChessGame.WHITE
+	phase = Phase.HANDOFF
+	return true
+
+
+## Игрок, которому передали устройство, подтвердил готовность: его рука раскрыта.
+func confirm_ready() -> bool:
+	if phase != Phase.HANDOFF:
+		return false
+	phase = Phase.CHOOSING
+	return true
+
+
+## Рука, которую сейчас можно показать лицом (только выбирающему после
+## подтверждения готовности), иначе пусто.
+func visible_hand(color: int) -> Array:
+	if phase == Phase.CHOOSING and chooser == color:
+		return leftover[color]
+	return []
+
+
+func has_chosen(color: int) -> bool:
+	return not choices[color].is_empty()
+
+
+## Оставить одну карту из остатка (по id) и добрать две.
+func choose_keep(card_id: int) -> bool:
+	if phase != Phase.CHOOSING or has_chosen(chooser):
+		return false
+	for c in leftover[chooser]:
+		if c.id == card_id:
+			choices[chooser] = {"choice": Choice.KEEP_ONE, "keep_id": c.id, "keep_kind": c.kind}
+			_after_choice()
+			return true
+	return false
+
+
+## Сбросить остаток (или подтвердить добор при пустой руке) и взять три.
+func choose_redraw() -> bool:
+	if phase != Phase.CHOOSING or has_chosen(chooser):
+		return false
+	choices[chooser] = {"choice": Choice.REDRAW_ALL, "keep_id": -1, "keep_kind": -1}
+	_after_choice()
+	return true
+
+
+func _after_choice() -> void:
+	if chooser == ChessGame.WHITE:
+		# Выбор белых скрыт: следующий экран — закрытая передача чёрным.
+		chooser = ChessGame.BLACK
+		phase = Phase.HANDOFF
+		return
+	_deal_next_round()
+
+
+## Добор после обоих подтверждений: оставленная карта + 2 новые или 3 новые.
+## Пул и правила — как в раздаче этапа 2: виды равновероятны, повторы возможны.
+func _deal_next_round() -> void:
+	var next := [[], []]
+	for c in [ChessGame.WHITE, ChessGame.BLACK]:
+		var ch: Dictionary = choices[c]
+		if ch.choice == Choice.KEEP_ONE:
+			next[c].append(ch.keep_kind)
+			next[c].append_array(ChaosGame.draw_kinds(rng, DRAW_AFTER_KEEP))
+		else:
+			next[c].append_array(ChaosGame.draw_kinds(rng, ChaosGame.HAND_SIZE))
+	round_hands = next
+	round_number += 1
+	# Партия нового раунда ещё не создана: до setup_round ничего не засчитывается.
+	_round_game_id = -1
+	_clear_choices()
+	phase = Phase.PLAYING
+
+
+func _clear_choices() -> void:
+	choices = [{}, {}]
+	leftover = [[], []]
+	chooser = ChessGame.WHITE
+
+
+## Перед уходом со сцены выбора (тестовые позиции): раскрытая рука снова
+## закрывается, выбор ещё не сделан — вернувшись, игрок увидит экран передачи.
+func conceal() -> void:
+	if phase == Phase.CHOOSING:
+		phase = Phase.HANDOFF
+
+
+static func color_name(color: int) -> String:
+	return "белые" if color == ChessGame.WHITE else "перчатки (чёрные)"
+
+
+func score_text() -> String:
+	return "Белые %d : %d Перчатки" % [score[0], score[1]]

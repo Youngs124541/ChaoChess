@@ -16,6 +16,9 @@ const PIECE_NAMES := {1: "пешка", 2: "конь", 3: "слон", 4: "лад�
 ## Оставляет под рукой место для кнопки и предметов при высоте окна 900.
 const HAND_SCROLL_HEIGHT := 300.0
 
+var _score_panel: PanelContainer
+var _round_label: Label
+var _score_label: Label
 var _turn_label: Label
 var _check_label: Label
 var _last_label: Label
@@ -43,6 +46,8 @@ var open_hand := -1
 ## Панели запаса предметов: [белые, чёрные] (внизу по сторонам стола).
 var _item_panels: Array[PanelContainer] = []
 var _item_rows: Array[VBoxContainer] = []
+## false — итог раунда показывает экран матча (MatchOverlay), а не эта панель.
+var result_enabled := true
 ## Временные узлы эффекта пепла.
 var _burn_nodes: Array[Control] = []
 var _root: Control
@@ -71,6 +76,27 @@ func _ready() -> void:
 	_last_label = _make_label(col, 18, Color(0.85, 0.8, 0.95))
 	_frozen_label = _make_label(col, 17, Color(0.62, 0.88, 1.0))
 	_frozen_label.name = "Frozen"
+
+	# Счёт матча и номер раунда — левый верхний угол, над рукой белых.
+	_score_panel = PanelContainer.new()
+	_score_panel.name = "MatchScorePanel"
+	var ssb := _box(Color(0.06, 0.05, 0.1, 0.78), Color(0.95, 0.75, 0.35, 0.7))
+	ssb.content_margin_top = 6
+	ssb.content_margin_bottom = 8
+	_score_panel.add_theme_stylebox_override("panel", ssb)
+	_score_panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	_score_panel.position = Vector2(10, 16)
+	_score_panel.custom_minimum_size = Vector2(272, 0)
+	_score_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_score_panel)
+	var scol := VBoxContainer.new()
+	scol.add_theme_constant_override("separation", 0)
+	_score_panel.add_child(scol)
+	_round_label = _make_label(scol, 16, Color(0.85, 0.8, 0.95))
+	_round_label.name = "MatchRound"
+	_score_label = _make_label(scol, 24, Color(1, 0.88, 0.55))
+	_score_label.name = "MatchScore"
+	_score_panel.visible = false
 
 	_info_label = Label.new()
 	_info_label.add_theme_font_size_override("font_size", 15)
@@ -473,10 +499,24 @@ func update_status(game: ChessGame, busy: bool) -> void:
 	_last_label.visible = _last_label.text != ""
 	_frozen_label.text = describe_frozen(game) if not busy and not game.is_over() else ""
 	_frozen_label.visible = _frozen_label.text != ""
-	_result_panel.visible = game.is_over() and not busy
+	_result_panel.visible = result_enabled and game.is_over() and not busy
 	if _result_panel.visible:
 		_result_title.text = result_title(game)
 		_result_reason.text = result_reason(game)
+
+
+## Плашка матча: номер раунда (или режим) и счёт. Пустой round_text — скрыть.
+func set_match_line(round_text: String, score_text: String) -> void:
+	_round_label.text = round_text
+	_score_label.text = score_text
+	_score_label.visible = score_text != ""
+	_score_panel.visible = round_text != ""
+
+
+func match_line() -> String:
+	if not _score_panel.visible:
+		return ""
+	return (_round_label.text + " " + _score_label.text).strip_edges()
 
 
 func set_info(text: String) -> void:
