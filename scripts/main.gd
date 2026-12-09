@@ -269,6 +269,9 @@ func _deselect() -> void:
 		return
 	_clear_selection()
 	_refresh_marks()
+	if hand_open:
+		hand_open = false
+		_refresh_hands()
 
 
 func _clear_selection() -> void:

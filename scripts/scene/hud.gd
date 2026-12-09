@@ -213,7 +213,8 @@ func update_hands(game: ChaosGame, open_color: int, input_ok: bool) -> void:
 		_hand_alert[color].visible = alert != ""
 		var box := _hand_cards[color]
 		for c in box.get_children():
-			c.free()
+			box.remove_child(c)
+			c.queue_free()
 		var show_faces: bool = open_color == color and active
 		for c in game.hand(color):
 			var card: CardFace

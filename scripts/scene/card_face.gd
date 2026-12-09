@@ -109,7 +109,8 @@ func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		if face_up and playable:
 			accept_event()
-			pressed.emit(card_id)
+			# Отложенно: обработчик перестраивает руку и удаляет эту карту.
+			pressed.emit.call_deferred(card_id)
 
 
 ## Все тексты карты (для проверки, что чужая рука не видна).

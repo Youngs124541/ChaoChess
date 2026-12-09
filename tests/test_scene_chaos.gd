@@ -41,6 +41,20 @@ func play_vclicks(moves: String) -> void:
 		await wait_animation()
 
 
+## Клик левой кнопкой по точке экрана через вьюпорт (GUI получает событие).
+func click_gui(pos: Vector2) -> void:
+	for pressed in [true, false]:
+		var e := InputEventMouseButton.new()
+		e.button_index = MOUSE_BUTTON_LEFT
+		e.pressed = pressed
+		# Координаты окна: в headless окно крошечное, а интерфейс растянут.
+		var win: Vector2 = main.get_viewport().get_final_transform() * pos
+		e.position = win
+		e.global_position = win
+		main.get_viewport().push_input(e)
+	await frames(2)
+
+
 func card_of(kind: int) -> int:
 	for c in main.game.hand(main.game.side_to_move):
 		if c.kind == kind:
@@ -86,6 +100,9 @@ func test_deal_and_hidden_hands() -> void:
 		check(main.game.card_kind(1, f.card_id) >= 0, "black sees only own faces")
 	main._unhandled_input(_key(KEY_H))
 	check(main.hud.visible_card_faces().is_empty(), "H hides hand again")
+	main._unhandled_input(_key(KEY_H))
+	main._unhandled_input(_key(KEY_ESCAPE))
+	check(not main.hand_open and main.hud.visible_card_faces().is_empty(), "Esc hides hand")
 	# Новый раунд — новая раздача (id карт новые).
 	var old_ids := []
 	for c in main.game.hand(0):
@@ -100,7 +117,14 @@ func test_expand_by_clicks() -> void:
 	var e2_world: Vector3 = main.board.square_to_world(main.game.square_from_name("e2"))
 	main.toggle_hand()
 	var id := card_of(E)
-	check(main.choose_card(id), "choose Expand")
+	# Настоящий клик мышью по карте через вьюпорт.
+	var face: CardFace = null
+	for f in main.hud.visible_card_faces():
+		if f.card_id == id:
+			face = f
+	check(face != null and face.playable, "expand face playable")
+	await click_gui(face.get_global_rect().get_center())
+	check(main.mode == main.Mode.RESIZE_PREVIEW, "mouse click on card face chooses it")
 	check(main.mode == main.Mode.RESIZE_PREVIEW and main.board.files == 10, "preview builds 10-wide board")
 	check(not main.hand_open and main.hud.visible_card_faces().is_empty(), "hand hidden after choosing")
 	check(main.hud.is_action_open() and main.hud._action_label.text.contains("8×8 → 10×8"), "action panel describes preview")
