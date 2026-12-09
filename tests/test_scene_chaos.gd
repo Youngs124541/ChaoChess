@@ -137,6 +137,7 @@ func test_expand_by_clicks() -> void:
 		if f.card_id == id:
 			face = f
 	check(face != null and face.playable, "expand face playable")
+	await frames(2)  # раскладка руки устанавливается за кадр
 	await click_gui(face.get_global_rect().get_center())
 	check(main.mode == main.Mode.RESIZE_PREVIEW, "mouse click on card face chooses it")
 	check(main.mode == main.Mode.RESIZE_PREVIEW and main.board.files == 10, "preview builds 10-wide board")

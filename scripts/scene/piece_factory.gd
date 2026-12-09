@@ -8,21 +8,31 @@ const HEIGHTS := {1: 0.62, 2: 0.82, 3: 0.92, 4: 0.74, 5: 1.02, 6: 1.12}
 static var _mats := {}
 
 
+## Белые — тёплая слоновая кость. Чёрные — эбеновое дерево с латунным
+## контуром (второй проход: раздутая оболочка, видимая только по краю
+## силуэта), чтобы читаться на тёмных клетках и в тени.
 static func material(white: bool) -> StandardMaterial3D:
 	if not _mats.has(white):
 		var m := StandardMaterial3D.new()
 		if white:
-			m.albedo_color = Color(0.95, 0.88, 0.72)
-			m.roughness = 0.45
+			m.albedo_color = Color(0.95, 0.89, 0.75)
+			m.roughness = 0.42
 			m.rim_enabled = true
 			m.rim = 0.25
 		else:
-			m.albedo_color = Color(0.22, 0.13, 0.30)
-			m.roughness = 0.35
-			m.metallic = 0.1
+			m.albedo_color = Color(0.12, 0.1, 0.13)
+			m.roughness = 0.3
+			m.metallic = 0.15
 			m.rim_enabled = true
-			m.rim = 0.6
-			m.rim_tint = 0.2
+			m.rim = 0.7
+			m.rim_tint = 0.5
+			var outline := StandardMaterial3D.new()
+			outline.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			outline.albedo_color = Color(0.93, 0.72, 0.38)
+			outline.cull_mode = BaseMaterial3D.CULL_FRONT
+			outline.grow = true
+			outline.grow_amount = 0.022
+			m.next_pass = outline
 		_mats[white] = m
 	return _mats[white]
 

@@ -6,7 +6,7 @@ config_version=5
 [application]
 
 config/name="ChaoChess"
-config/description="Мистическая шахматная дуэль. Этап 5: матч до трёх матов против перчаток или вдвоём, с картами хаоса и предметами."
+config/description="Мистическая шахматная дуэль в тайном приморском архиве. Этап 6А: оформление стола, карты-страницы с редкостью, «Боковой шаг», «Барьер», «Раскол поля», «Молоток» и «Наручники»."
 run/main_scene="res://scenes/main.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 

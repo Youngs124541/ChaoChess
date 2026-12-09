@@ -39,12 +39,12 @@ func test_open_hand_leaves_items_accessible() -> void:
 	var items: Control = main.hud._item_panels[0]
 	check(not hand.get_global_rect().intersects(items.get_global_rect()),
 		"an open hand with three blocked cards fits above the items")
+	# Рука — компактный ряд мини-карт: все три видны без прокрутки.
 	var scroll: ScrollContainer = main.hud._hand_scrolls[0]
-	scroll.scroll_vertical = ceili(scroll.get_v_scroll_bar().max_value)
-	await frames(2)
 	var last_card: Control = main.hud._hand_cards[0].get_child(2)
-	check(scroll.scroll_vertical > 0 and scroll.get_global_rect().encloses(last_card.get_global_rect()),
-		"the last card can be scrolled fully into view")
+	check(scroll.get_global_rect().encloses(last_card.get_global_rect())
+		and not last_card.get_global_rect().intersects(items.get_global_rect()),
+		"the last card is fully visible in the compact hand")
 	await click_gui(item_face(0, HAMMER).get_global_rect().get_center())
 	check(main.mode == main.Mode.ITEM and main.item_kind == HAMMER and not main.hand_open,
 		"clicking an item with the hand open selects the item")

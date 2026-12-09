@@ -17,30 +17,30 @@ static func make(p_kind: int) -> CardProp:
 
 func _build() -> void:
 	_viewport = SubViewport.new()
-	_viewport.size = Vector2i(256, 128)
+	_viewport.size = Vector2i(230, 314)
 	_viewport.transparent_bg = true
 	_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	add_child(_viewport)
 	var face := CardFace.make(0, kind, true, true, "")
-	face.position = Vector2(10, 8)
+	face.position = Vector2(10, 10)
 	_viewport.add_child(face)
 
 	var back := MeshInstance3D.new()
 	var bm := BoxMesh.new()
-	bm.size = Vector3(1.5, 0.78, 0.03)
+	bm.size = Vector3(0.96, 1.3, 0.03)
 	back.mesh = bm
 	var back_mat := StandardMaterial3D.new()
-	back_mat.albedo_color = Color(0.16, 0.08, 0.26)
+	back_mat.albedo_color = CardFace.BACK_LEATHER
 	back_mat.emission_enabled = true
-	back_mat.emission = Color(0.5, 0.35, 0.9)
-	back_mat.emission_energy_multiplier = 0.4
+	back_mat.emission = CardFace.BACK_BRASS
+	back_mat.emission_energy_multiplier = 0.15
 	back.material_override = back_mat
 	add_child(back)
 
 	var front := MeshInstance3D.new()
 	front.name = "Face"
 	var qm := QuadMesh.new()
-	qm.size = Vector2(1.42, 0.71)
+	qm.size = Vector2(0.96, 1.31)
 	front.mesh = qm
 	front.position = Vector3(0, 0, 0.02)
 	var mat := StandardMaterial3D.new()
