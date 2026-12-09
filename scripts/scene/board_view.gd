@@ -1,0 +1,235 @@
+class_name BoardView
+extends Node3D
+## Доска: клетки, рамка, подписи, подсветка, фигуры и выбор клетки лучом.
+## Клетка (x, y) = (вертикаль, горизонталь); центр доски в начале координат,
+## горизонталь 1 ближе к камере (+Z).
+
+const SQUARE := 1.0
+const TOP_Y := 0.1  # высота поверхности клеток
+## Радиус цилиндра попадания по фигуре: уже основания (0.36), чтобы клик по
+## видимой части клетки за фигурой попадал в клетку, а не в фигуру.
+const PICK_RADIUS := 0.22
+
+enum Mark { NONE, SELECTED, MOVE, CAPTURE, LAST_WHITE, LAST_BLACK, CHECK }
+
+var files := 8
+var ranks := 8
+var pieces := {}  # Vector2i -> Node3D
+
+var _marks := {}  # Vector2i -> MeshInstance3D
+var _dots := {}   # Vector2i -> MeshInstance3D
+var _mark_mats := {}
+var _pieces_root: Node3D
+
+
+func build(p_files: int, p_ranks: int) -> void:
+	files = p_files
+	ranks = p_ranks
+	for c in get_children():
+		c.queue_free()
+	_marks.clear()
+	_dots.clear()
+	pieces.clear()
+
+	var light_mat := StandardMaterial3D.new()
+	light_mat.albedo_color = Color(0.86, 0.74, 0.55)
+	light_mat.roughness = 0.6
+	var dark_mat := StandardMaterial3D.new()
+	dark_mat.albedo_color = Color(0.36, 0.22, 0.30)
+	dark_mat.roughness = 0.55
+	var frame_mat := StandardMaterial3D.new()
+	frame_mat.albedo_color = Color(0.17, 0.09, 0.07)
+	frame_mat.roughness = 0.4
+
+	var w := files * SQUARE
+	var d := ranks * SQUARE
+	var frame := MeshInstance3D.new()
+	var fm := BoxMesh.new()
+	fm.size = Vector3(w + 0.7, 0.16, d + 0.7)
+	frame.mesh = fm
+	frame.material_override = frame_mat
+	frame.position.y = 0.0
+	frame.name = "Frame"
+	add_child(frame)
+
+	var sq_mesh := BoxMesh.new()
+	sq_mesh.size = Vector3(SQUARE, 0.04, SQUARE)
+	var mark_mesh := PlaneMesh.new()
+	mark_mesh.size = Vector2(SQUARE * 0.96, SQUARE * 0.96)
+	var dot_mesh := CylinderMesh.new()
+	dot_mesh.top_radius = 0.13
+	dot_mesh.bottom_radius = 0.13
+	dot_mesh.height = 0.02
+	for x in files:
+		for y in ranks:
+			var s := Vector2i(x, y)
+			var mi := MeshInstance3D.new()
+			mi.mesh = sq_mesh
+			mi.material_override = light_mat if (x + y) % 2 == 1 else dark_mat
+			mi.position = square_to_world(s) + Vector3(0, -0.02, 0)
+			add_child(mi)
+			var mark := MeshInstance3D.new()
+			mark.mesh = mark_mesh
+			mark.position = square_to_world(s) + Vector3(0, 0.004, 0)
+			mark.visible = false
+			add_child(mark)
+			_marks[s] = mark
+			var dot := MeshInstance3D.new()
+			dot.mesh = dot_mesh
+			dot.position = square_to_world(s) + Vector3(0, 0.012, 0)
+			dot.visible = false
+			add_child(dot)
+			_dots[s] = dot
+
+	# Подписи a–h и 1–8 на рамке.
+	for x in files:
+		_label(char(97 + x), square_to_world(Vector2i(x, 0)) + Vector3(0, 0.09, 0.6))
+	for y in ranks:
+		_label(str(y + 1), square_to_world(Vector2i(0, y)) + Vector3(-0.6, 0.09, 0))
+
+	_pieces_root = Node3D.new()
+	_pieces_root.name = "Pieces"
+	add_child(_pieces_root)
+
+
+func _label(text: String, pos: Vector3) -> void:
+	var l := Label3D.new()
+	l.text = text
+	l.font_size = 48
+	l.pixel_size = 0.005
+	l.modulate = Color(0.95, 0.82, 0.55)
+	l.outline_size = 0
+	l.position = pos
+	l.rotation.x = -PI / 2.0
+	add_child(l)
+
+
+func square_to_world(s: Vector2i) -> Vector3:
+	return Vector3((s.x - (files - 1) / 2.0) * SQUARE, TOP_Y, ((ranks - 1) / 2.0 - s.y) * SQUARE)
+
+
+func world_to_square(p: Vector3) -> Vector2i:
+	var x := floori(p.x / SQUARE + files / 2.0)
+	var y := floori(ranks / 2.0 - p.z / SQUARE)
+	if x < 0 or y < 0 or x >= files or y >= ranks:
+		return ChessMove.NO_SQUARE
+	return Vector2i(x, y)
+
+
+## Клетка под лучом камеры. Сначала проверяем попадание в фигуры (они
+## высокие и на дальних рядах закрывают клетку позади), затем плоскость доски.
+func pick_square(origin: Vector3, dir: Vector3) -> Vector2i:
+	var best_t := INF
+	var best := ChessMove.NO_SQUARE
+	for s in pieces:
+		var node: Node3D = pieces[s]
+		if not is_instance_valid(node) or not node.visible:
+			continue
+		var t := _ray_cylinder(origin, dir, node.global_position, PICK_RADIUS, PieceFactory.height_of(absi(node.get_meta("piece"))) * 0.95)
+		if t < best_t:
+			best_t = t
+			best = s
+	if best != ChessMove.NO_SQUARE:
+		return best
+	if absf(dir.y) < 1e-5:
+		return ChessMove.NO_SQUARE
+	var t_plane := (global_position.y + TOP_Y - origin.y) / dir.y
+	if t_plane < 0:
+		return ChessMove.NO_SQUARE
+	return world_to_square(to_local(origin + dir * t_plane))
+
+
+static func _ray_cylinder(o: Vector3, d: Vector3, base: Vector3, r: float, h: float) -> float:
+	# Вертикальный цилиндр: пересечение в плоскости XZ + проверка высоты.
+	var ox := o.x - base.x
+	var oz := o.z - base.z
+	var a := d.x * d.x + d.z * d.z
+	if a < 1e-8:
+		return INF
+	var b := 2.0 * (ox * d.x + oz * d.z)
+	var c := ox * ox + oz * oz - r * r
+	var disc := b * b - 4.0 * a * c
+	if disc < 0:
+		return INF
+	var sq := sqrt(disc)
+	for t in [(-b - sq) / (2.0 * a), (-b + sq) / (2.0 * a)]:
+		if t > 0:
+			var y: float = o.y + d.y * t - base.y
+			if y >= 0.0 and y <= h:
+				return t
+	# Луч может войти через верхнюю крышку.
+	if absf(d.y) > 1e-6:
+		var tc := (base.y + h - o.y) / d.y
+		if tc > 0:
+			var px := ox + d.x * tc
+			var pz := oz + d.z * tc
+			if px * px + pz * pz <= r * r:
+				return tc
+	return INF
+
+
+# --- Подсветка ------------------------------------------------------------------
+
+func _mark_material(kind: int) -> StandardMaterial3D:
+	if _mark_mats.has(kind):
+		return _mark_mats[kind]
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.albedo_color = {
+		Mark.SELECTED: Color(1.0, 0.85, 0.3, 0.55),
+		Mark.MOVE: Color(0.45, 1.0, 0.6, 0.85),
+		Mark.CAPTURE: Color(1.0, 0.35, 0.25, 0.55),
+		Mark.LAST_WHITE: Color(1.0, 0.75, 0.35, 0.3),
+		Mark.LAST_BLACK: Color(0.7, 0.4, 1.0, 0.45),
+		Mark.CHECK: Color(1.0, 0.1, 0.1, 0.6),
+	}.get(kind, Color.WHITE)
+	_mark_mats[kind] = m
+	return m
+
+
+func clear_marks() -> void:
+	for s in _marks:
+		_marks[s].visible = false
+		_dots[s].visible = false
+
+
+func set_mark(s: Vector2i, kind: int) -> void:
+	if not _marks.has(s):
+		return
+	if kind == Mark.MOVE:
+		_dots[s].material_override = _mark_material(kind)
+		_dots[s].visible = true
+		return
+	_marks[s].material_override = _mark_material(kind)
+	_marks[s].visible = kind != Mark.NONE
+
+
+# --- Фигуры ---------------------------------------------------------------------
+
+## Полностью пересобирает фигуры по состоянию партии.
+func sync_from(game: ChessGame) -> void:
+	# Удаляем всё, включая временные фигуры анимации (превращение).
+	for c in _pieces_root.get_children():
+		c.free()
+	pieces.clear()
+	for y in game.height:
+		for x in game.width:
+			var p := game.piece_at(Vector2i(x, y))
+			if p != ChessGame.EMPTY:
+				var node := PieceFactory.create(p)
+				node.position = square_to_world(Vector2i(x, y))
+				_pieces_root.add_child(node)
+				pieces[Vector2i(x, y)] = node
+
+
+func piece_node(s: Vector2i) -> Node3D:
+	return pieces.get(s)
+
+
+## Создаёт фигуру вне словаря (для превращения во время анимации).
+func spawn_loose(piece: int, at: Vector3) -> Node3D:
+	var node := PieceFactory.create(piece)
+	node.position = at
+	_pieces_root.add_child(node)
+	return node
