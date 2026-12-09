@@ -224,6 +224,7 @@ func _build_hand_panel(root: Control, color: int) -> void:
 	cards.add_theme_constant_override("separation", 6)
 	cards.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.add_child(cards)
+	cards.sort_children.connect(_fan_hand.bind(cards), CONNECT_DEFERRED)
 	var btn := Button.new()
 	btn.name = "ToggleHand"
 	btn.text = "Показать мои карты"
@@ -238,6 +239,20 @@ func _build_hand_panel(root: Control, color: int) -> void:
 	_hand_scrolls.append(scroll)
 	_hand_cards.append(cards)
 	_hand_buttons.append(btn)
+
+
+## Keep the hand slots fixed while turning their artwork and captions together.
+func _fan_hand(cards: HBoxContainer) -> void:
+	var count := cards.get_child_count()
+	for i in count:
+		var card := cards.get_child(i) as CardFace
+		if card == null:
+			continue
+		var tilt := 0.0 if count < 2 else lerpf(-3.0, 3.0, float(i) / (count - 1))
+		for visual in card.get_children():
+			if visual is Control:
+				visual.pivot_offset = card.size * 0.5 - visual.position
+				visual.rotation_degrees = tilt
 
 
 ## Запас предметов: нижний угол своей стороны стола, ниже руки карт и
@@ -543,6 +558,7 @@ func _show_zoom(kind: int, seat: int, reason: String, playable: bool) -> void:
 	_zoom.tooltip_text = ""
 	_zoom_seat = seat
 	_root.add_child(_zoom)
+	_zoom.inspect()
 	_place_zoom.call_deferred()
 
 

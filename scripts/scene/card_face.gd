@@ -1,16 +1,6 @@
 class_name CardFace
 extends PanelContainer
-## Карта хаоса — страница из книги запретных правил (этап 6А).
-## Общий шаблон для всех карт; редкость узнаётся по трём признакам сразу:
-##   Обычная   — пожелтевшая бумага, бронзовая рамка, один ромб;
-##   Редкая    — серебристо-синяя рамка, два ромба, архивная схема на фоне;
-##   Эпическая — тёмная бумага, фиолетово-золотая рамка, три ромба,
-##               чернила на иллюстрации медленно текут.
-## Рубашка у всех карт одна — тиснёная обложка книги: размер, свечение и
-## анимация закрытой карты не зависят от её вида и редкости.
-##
-## Размеры: MINI — карта в компактной руке (символ, название, ромбы),
-## FULL — увеличенная карта (название, редкость, правило, причина).
+## Страница в руке и при осмотре: портрет 3D-модели под живыми подписями.
 
 signal pressed(card_id: int)
 signal hovered(card: CardFace, inside: bool)
@@ -79,14 +69,12 @@ func _build() -> void:
 	var mini := size_mode == Size.MINI
 	custom_minimum_size = MINI_SIZE if mini else FULL_SIZE
 	var sb := StyleBoxFlat.new()
-	sb.set_corner_radius_all(6 if mini else 10)
-	sb.set_border_width_all(3 if mini else 5)
-	sb.content_margin_left = 5 if mini else 12
-	sb.content_margin_right = 5 if mini else 12
-	sb.content_margin_top = 4 if mini else 10
-	sb.content_margin_bottom = 4 if mini else 10
+	sb.content_margin_left = 7 if mini else 24
+	sb.content_margin_right = 7 if mini else 24
+	sb.content_margin_top = 5 if mini else 29
+	sb.content_margin_bottom = 13 if mini else 18
 	sb.shadow_color = Color(0, 0, 0, 0.45)
-	sb.shadow_size = 3 if mini else 6
+	sb.shadow_size = 0
 	sb.shadow_offset = Vector2(1, 2)
 	var dim := face_up and not playable
 	if face_up:
@@ -97,6 +85,8 @@ func _build() -> void:
 	else:
 		sb.bg_color = BACK_LEATHER
 		sb.border_color = BACK_BRASS
+	sb.draw_center = false
+	sb.set_border_width_all(0)
 	add_theme_stylebox_override("panel", sb)
 	mouse_filter = Control.MOUSE_FILTER_STOP if face_up and playable else (Control.MOUSE_FILTER_PASS if face_up else Control.MOUSE_FILTER_IGNORE)
 	if face_up and playable:
@@ -109,9 +99,8 @@ func _build() -> void:
 	_art = CardArt.new()
 	_art.name = "Art"
 	_art.kind = kind if face_up else -1
-	_art.rarity = rarity
-	_art.mini = mini
 	_art.dim = dim
+	_art.mini = mini
 	_art.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_art)
 	if not face_up:
@@ -131,28 +120,28 @@ func _build() -> void:
 		_name.name = "Name"
 		_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		_name.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		_name.custom_minimum_size = Vector2(MINI_SIZE.x - 14, 0)
+		_name.custom_minimum_size = Vector2(MINI_SIZE.x - 16, 0)
 		_name.add_theme_constant_override("line_spacing", -3)
 		if reason != "" and not playable:
 			_reason = _label(col, reason, 1, st.ink)
 			_reason.name = "Reason"
 			_reason.visible = false
 		return
-	_rarity_label = _label(col, "%s  %s" % [ChaosGame.RARITY_NAMES[rarity], "◆".repeat(rarity + 1)], 12, st.label)
+	_rarity_label = _label(col, ChaosGame.RARITY_NAMES[rarity], 12, st.label)
 	_rarity_label.name = "Rarity"
 	_rarity_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_name = _label(col, ChaosGame.CARD_NAMES[kind], 21, st.ink)
 	_name.name = "Name"
 	_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var spacer := Control.new()
-	spacer.custom_minimum_size = Vector2(0, 92)
+	spacer.custom_minimum_size = Vector2(0, 90)
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	col.add_child(spacer)
 	_text = _label(col, ChaosGame.CARD_TEXT[kind], 12, st.ink)
 	_text.name = "Text"
 	_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_text.custom_minimum_size = Vector2(180, 0)
+	_text.custom_minimum_size = Vector2(155, 0)
 	if reason != "":
 		var ok_col := Color(0.1, 0.45, 0.2) if rarity != ChaosGame.Rarity.EPIC else Color(0.55, 0.95, 0.6)
 		var bad_col := Color(0.6, 0.12, 0.08) if rarity != ChaosGame.Rarity.EPIC else Color(1.0, 0.55, 0.45)
@@ -160,12 +149,16 @@ func _build() -> void:
 		_reason.name = "Reason"
 		_reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		_reason.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		_reason.custom_minimum_size = Vector2(180, 0)
+		_reason.custom_minimum_size = Vector2(155, 0)
 	# Нижнее поле под ромбы редкости: текст их не перекрывает.
 	var foot := Control.new()
 	foot.custom_minimum_size = Vector2(0, 12)
 	foot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	col.add_child(foot)
+
+
+func inspect() -> void:
+	_art.inspect()
 
 
 func _label(parent: Control, text: String, size: int, color: Color) -> Label:

@@ -1,51 +1,35 @@
 class_name CardProp
 extends Node3D
-## Объёмная карта хаоса, которую перчатка показывает перед ходом чёрных.
-## Лицо — тот же CardFace, отрисованный во вьюпорт и наложенный на плоскость.
-
+## Physical leaf pivoted around its centre during the glove reveal.
 var kind := -1
-var _viewport: SubViewport
-
 
 static func make(p_kind: int) -> CardProp:
-	var c := CardProp.new()
-	c.kind = p_kind
-	c.name = "ShownCard"
-	c._build()
-	return c
+	var card := CardProp.new()
+	card.name = "ShownCard"
+	card.kind = p_kind
+	card.add_child(model_for(p_kind))
+	var rarity := ChaosGame.rarity_of(p_kind)
+	var style := CardFace.style_of(rarity)
+	card.caption(ChaosGame.RARITY_NAMES[rarity], 0.54, 24, 0.0018, style.ink)
+	card.caption(ChaosGame.CARD_NAMES[p_kind], 0.412, 36, 0.00205, style.ink)
+	card.caption(ChaosGame.CARD_TEXT[p_kind], -0.29, 23, 0.0017, style.ink, 455)
+	return card
 
+static func model_for(p_kind: int) -> Node3D:
+	var slug := str(ChaosGame.Card.find_key(p_kind)).to_lower()
+	var scene: PackedScene = load("res://assets/card_models/%s.scn" % slug)
+	return scene.instantiate()
 
-func _build() -> void:
-	_viewport = SubViewport.new()
-	_viewport.size = Vector2i(230, 314)
-	_viewport.transparent_bg = true
-	_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	add_child(_viewport)
-	var face := CardFace.make(0, kind, true, true, "")
-	face.position = Vector2(10, 10)
-	_viewport.add_child(face)
-
-	var back := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = Vector3(0.96, 1.3, 0.03)
-	back.mesh = bm
-	var back_mat := StandardMaterial3D.new()
-	back_mat.albedo_color = CardFace.BACK_LEATHER
-	back_mat.emission_enabled = true
-	back_mat.emission = CardFace.BACK_BRASS
-	back_mat.emission_energy_multiplier = 0.15
-	back.material_override = back_mat
-	add_child(back)
-
-	var front := MeshInstance3D.new()
-	front.name = "Face"
-	var qm := QuadMesh.new()
-	qm.size = Vector2(0.96, 1.31)
-	front.mesh = qm
-	front.position = Vector3(0, 0, 0.02)
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.albedo_texture = _viewport.get_texture()
-	front.material_override = mat
-	add_child(front)
+func caption(value: String, y: float, font_size: int, unit: float, color: Color, width := 0) -> void:
+	var label := Label3D.new()
+	label.text = value
+	label.position = Vector3(0, y, 0.031)
+	label.font_size = font_size
+	label.pixel_size = unit
+	label.modulate = color
+	label.outline_size = 0
+	label.double_sided = false
+	if width > 0:
+		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		label.width = width
+	add_child(label)

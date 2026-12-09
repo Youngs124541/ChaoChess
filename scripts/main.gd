@@ -1121,7 +1121,7 @@ func _add_card_show(t: Tween, glove: Glove, kind: int) -> void:
 	var show_pos := Vector3(side * 1.6, 3.4, -1.9)
 	t.tween_property(glove, "position", show_pos, glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	t.parallel().tween_property(glove, "rotation", Vector3(0.45, 0, 0), glove_fly_time)
-	t.tween_callback(_spawn_card_prop.bind(kind, show_pos))
+	t.tween_callback(_spawn_card_prop.bind(kind, show_pos, glove))
 	t.tween_interval(card_show_time)
 	t.tween_callback(_remove_card_prop)
 
@@ -1324,12 +1324,22 @@ func _drop_item_prop() -> void:
 	item_prop = null
 
 
-func _spawn_card_prop(kind: int, at: Vector3) -> void:
+func _spawn_card_prop(kind: int, at: Vector3, holder: Glove = null) -> void:
 	_remove_card_prop()
 	card_prop = CardProp.make(kind)
 	add_child(card_prop)
 	card_prop.position = at + Vector3(-signf(at.x) * 0.9, -0.55, 0.7)
 	card_prop.look_at(camera.global_position, Vector3.UP, true)
+	if holder != null:
+		holder.set_pose(Glove.Pose.SHOW)
+		card_prop.reparent(holder)
+		card_prop.position = Vector3(0, 0, 0.06)
+		# Pin the top corner between the fingers while the leaf turns over.
+		for child: Node3D in card_prop.get_children():
+			child.position += Vector3(-signf(at.x) * 0.36, -0.59, 0)
+		var facing := card_prop.quaternion
+		card_prop.rotate_object_local(Vector3.UP, -2.35)
+		card_prop.create_tween().tween_property(card_prop, "quaternion", facing, 0.32).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 	card_prop.scale = Vector3.ONE * 0.3
 	card_prop.create_tween().tween_property(card_prop, "scale", Vector3.ONE * 1.25, 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
