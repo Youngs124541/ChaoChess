@@ -200,7 +200,10 @@ PLAYING ──record_result()──▶ ROUND_RESULT ──begin_handoff()──�
 | `scripts/scene/sfx.gd` | Процедурные звуковые акценты: бумага, металл, цепь, камень, доска |
 | `scripts/scene/card_prop.gd` | Объёмная карта в руке перчатки |
 | `scripts/scene/item_face.gd`, `item_symbol.gd` | Строка предмета в панели запаса, символы предметов |
-| `scripts/scene/item_prop.gd` | Объёмные молоток, пепельница, наручники и цепь |
+| `scripts/scene/item_prop.gd` | Предмет в игре: на подносе, в хвате перчатки; цепь между перчатками |
+| `scripts/scene/item_catalog.gd`, `item_model.gd` | Каталог моделей предметов и корень сцены предмета (точки хвата и действия, шарниры) |
+| `scripts/scene/item_fx.gd` | Сжигание карты в чаше «Пепельницы», искры удара «Молотка» |
+| `scenes/items/`, `assets/items/`, `art/items/`, `tools/blender/` | Сцены, игровые `.glb`, исходники `.blend` и скрипты сборки моделей — см. `docs/ITEMS.md` |
 | `scripts/scene/test_positions.gd` | Тестовые позиции (F2), позиции карт с явными руками |
 | `tests/` | `test_rules`, `test_scene` (этап 1), `test_chaos`, `test_scene_chaos` (этап 2), `test_items`, `test_scene_items` (этап 3), `test_match`, `test_scene_match` (этап 4), `test_bot`, `test_scene_bot` (этап 5), `test_effects`, `test_scene_effects` (этап 6А) |
 

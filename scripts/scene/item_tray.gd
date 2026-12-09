@@ -48,6 +48,16 @@ func _ready() -> void:
 	_content = Node3D.new()
 	_content.name = "Items"
 	add_child(_content)
+	# Тёплый отсвет лампы на подносе: без него тёмное железо, камень и
+	# дерево предметов сливаются со столом в холодной тени края.
+	var glow := OmniLight3D.new()
+	glow.name = "TrayLight"
+	glow.light_color = Color(1.0, 0.8, 0.55)
+	glow.light_energy = 0.9
+	glow.omni_range = 3.0
+	glow.omni_attenuation = 1.4
+	glow.position = Vector3(0, 1.5, 0.3)
+	add_child(glow)
 
 
 ## kinds — выданные в раунде виды, counts — оставшиеся копии по видам,
@@ -67,19 +77,15 @@ func set_stock(kinds: Array, counts: Array, active: bool) -> void:
 		var n: int = counts[i]
 		shown[kind] = n
 		var z := (i - (kinds.size() - 1) / 2.0) * SLOT_Z
+		var e := ItemCatalog.entry(kind)
 		for k in n:
+			# Копии лежат веером: модель положена на поднос по каталогу.
 			var p := ItemProp.make(kind)
-			p.scale = Vector3.ONE * 0.72
-			var off := Vector3(side * (0.15 - k * 0.35), 0.03, z + k * 0.12)
-			match kind:
-				ChaosGame.Item.HAMMER:
-					p.rotation = Vector3(0, 0.5 * -side, PI / 2.0)
-					off.y = 0.14
-				ChaosGame.Item.CUFFS:
-					p.rotation = Vector3(0, 0.3, 0)
-					off.y = 0.06
-			p.position = off
 			_content.add_child(p)
+			p.rest_on_plane(e["tray"])
+			p.scale = Vector3.ONE * float(e["tray_scale"])
+			p.rotation.y = (0.18 * k - 0.1) * side
+			p.position = Vector3(side * (0.16 - k * 0.26), 0.03, z - 0.1 + k * 0.2)
 		var label := Label3D.new()
 		label.name = "Count%d" % kind
 		label.text = "×%d" % n
@@ -88,7 +94,7 @@ func set_stock(kinds: Array, counts: Array, active: bool) -> void:
 		label.outline_size = 10
 		label.modulate = Color(1.0, 0.86, 0.55) if n > 0 else Color(0.55, 0.5, 0.45)
 		label.rotation.x = -PI / 2.0
-		label.position = Vector3(-side * 0.38, 0.08, z + 0.42)
+		label.position = Vector3(-side * 0.46, 0.08, z + 0.5)
 		_content.add_child(label)
 
 
