@@ -15,6 +15,13 @@ enum Phase { PLAYING, ROUND_RESULT, HANDOFF, CHOOSING, MATCH_OVER }
 ## Что игрок делает с остатком руки.
 enum Choice { NONE, KEEP_ONE, REDRAW_ALL }
 enum Participant { PLAYER, OPPONENT }
+## Режим матча (этап 5): против перчаток (соперник — бот) или два игрока.
+enum Mode { VS_GLOVES, TWO_PLAYERS }
+
+const MODE_NAMES := {
+	Mode.VS_GLOVES: "Против перчаток",
+	Mode.TWO_PLAYERS: "Два игрока",
+}
 
 const TARGET_SCORE := 3
 ## Сколько карт добирает игрок, оставивший одну карту.
@@ -48,6 +55,12 @@ var choices := [{}, {}]
 var chooser := Participant.PLAYER
 ## Сколько очков начислено за весь матч — для проверки «ровно одно за раунд».
 var points_awarded := 0
+## Режим матча. Меняется только вместе с новым матчем (main.start_new_match).
+var mode: int = Mode.TWO_PLAYERS
+## Сколько раз перчатки выбирали карты сами (проверки одиночного режима).
+var bot_choices_made := 0
+## Последний выбор перчаток (виден только тестам, не экрану).
+var last_bot_choice := {}
 
 var rng := RandomNumberGenerator.new()
 var _scored_round := 0
@@ -77,6 +90,8 @@ func new_match(first_hands: Array = []) -> void:
 	match_winner = -1
 	last_result = {}
 	points_awarded = 0
+	bot_choices_made = 0
+	last_bot_choice = {}
 	_scored_round = 0
 	_round_game_id = 0
 	_clear_choices()
@@ -90,6 +105,15 @@ func new_match(first_hands: Array = []) -> void:
 func set_score(player: int, opponent: int) -> void:
 	score = [clampi(player, 0, TARGET_SCORE - 1), clampi(opponent, 0, TARGET_SCORE - 1)]
 	round_number = score[0] + score[1] + 1
+
+
+func vs_gloves() -> bool:
+	return mode == Mode.VS_GLOVES
+
+
+## Ходит ли за этот цвет бот (только в режиме «Против перчаток»).
+func is_bot_color(color: int) -> bool:
+	return vs_gloves() and participant_for(color) == Participant.OPPONENT
 
 
 func color_for(participant: int, next_round := false) -> int:
@@ -147,13 +171,14 @@ func record_result(game: ChaosGame) -> bool:
 	return true
 
 
-## С экрана итога раунда — к передаче управления игроку.
+## С экрана итога раунда — к передаче управления игроку. Против перчаток
+## передавать устройство некому: игрок сразу видит только свой выбор.
 func begin_handoff() -> bool:
 	if phase != Phase.ROUND_RESULT:
 		return false
 	choices = [{}, {}]
 	chooser = Participant.PLAYER
-	phase = Phase.HANDOFF
+	phase = Phase.CHOOSING if vs_gloves() else Phase.HANDOFF
 	return true
 
 
@@ -201,8 +226,28 @@ func choose_redraw() -> bool:
 func _after_choice() -> void:
 	if chooser == Participant.PLAYER:
 		chooser = Participant.OPPONENT
+		if vs_gloves():
+			_bot_choose()
+			return
 		phase = Phase.HANDOFF
 		return
+	_deal_next_round()
+
+
+## Выбор перчаток в одиночном матче: по своему остатку руки (GloveBot).
+## Пустая рука — добор трёх. Вид оставленной карты нигде не показывается.
+func _bot_choose() -> void:
+	var keep := GloveBot.choose_keep(leftover[Participant.OPPONENT])
+	var ok := false
+	if keep >= 0:
+		for c in leftover[Participant.OPPONENT]:
+			if c.id == keep:
+				choices[Participant.OPPONENT] = {"choice": Choice.KEEP_ONE, "keep_id": c.id, "keep_kind": c.kind}
+				ok = true
+	if not ok:
+		choices[Participant.OPPONENT] = {"choice": Choice.REDRAW_ALL, "keep_id": -1, "keep_kind": -1}
+	bot_choices_made += 1
+	last_bot_choice = choices[Participant.OPPONENT].duplicate()
 	_deal_next_round()
 
 
@@ -234,7 +279,8 @@ func _clear_choices() -> void:
 ## Перед уходом со сцены выбора (тестовые позиции): раскрытая рука снова
 ## закрывается, выбор ещё не сделан — вернувшись, игрок увидит экран передачи.
 func conceal() -> void:
-	if phase == Phase.CHOOSING:
+	# Против перчаток на экране только собственный выбор игрока — прятать не от кого.
+	if phase == Phase.CHOOSING and not vs_gloves():
 		phase = Phase.HANDOFF
 
 

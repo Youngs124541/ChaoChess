@@ -14,6 +14,7 @@ const POS_STEP := 13
 func run_async(p_tree: SceneTree) -> void:
 	tree = p_tree
 	main = load("res://scenes/main.tscn").instantiate()
+	main.initial_mode = ChaosMatch.Mode.TWO_PLAYERS  # этапы 1–4: локальная игра вдвоём
 	tree.root.add_child(main)
 	await frames(3)
 	await test_deal_and_hidden_hands()

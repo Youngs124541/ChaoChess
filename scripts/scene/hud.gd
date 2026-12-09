@@ -500,11 +500,17 @@ func _box(bg: Color, border: Color) -> StyleBoxFlat:
 	return s
 
 
+## Этап 5: перчатки выбирают ход (строка хода и отметка в панели).
+var thinking := false
+
+
 func update_status(game: ChessGame, busy: bool) -> void:
 	var color := 1 - game.side_to_move if busy else game.side_to_move
 	var turn := "Ход белых" if color == ChessGame.WHITE else "Ход чёрных"
 	if busy:
 		_turn_label.text = "Перчатка делает ход…" if color != player_color else turn + "…"
+	elif thinking and not game.is_over():
+		_turn_label.text = turn + " — перчатки выбирают ход…"
 	elif game.is_over():
 		_turn_label.text = "Раунд окончен"
 	else:

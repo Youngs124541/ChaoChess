@@ -19,6 +19,12 @@ extends Node3D
 ## дальше MatchOverlay ведёт по экранам: итог → передача → выбор карт → …
 ## Режим тестовых позиций (F2, --position=N) играет отдельной партией:
 ## партия матча откладывается и возвращается по F1 без изменения счёта.
+##
+## Игра против перчаток (этап 5): режим выбирается при создании матча.
+## В одиночном режиме за соперника ходит GloveBot: поиск идёт по шагам в
+## _process (окно отзывчиво), перчатки «думают», ввод закрыт. Решение
+## привязано к партии, ходу, раунду и номеру матча (_bot_ctx) и применяется
+## один раз через правила партии, затем — обычная анимация перчатки.
 
 enum Mode { NORMAL, RESIZE_PREVIEW, ROOK_STEP, ITEM }
 
@@ -90,6 +96,40 @@ var _cli_position := false
 ## Начальный счёт из командной строки (--score=2:2), применяется к первому матчу.
 var _forced_score: Array = []
 
+## Режим, с которым стартует первый матч (ChaosMatch.Mode), -1 — спросить
+## на экране выбора режима. Тесты и --mode= задают его заранее.
+var initial_mode := -1
+## Бот перчаток и состояние его хода.
+var bot := GloveBot.new()
+## Явный seed выбора бота (--bot-seed=N, тесты), -1 — случайно.
+var bot_seed := -1
+var bot_thinking := false
+## Сколько минимум «думают» перчатки, мс (чтобы ход было видно).
+@export var bot_min_think_ms := 550
+## Бюджет поиска на кадр, мкс.
+@export var bot_budget_usec := 6000
+## Сколько решений бота применено и последнее из них (проверки, отладка).
+var bot_actions_applied := 0
+var bot_last_action := {}
+## Контекст текущего поиска: токен, партия, раунд, номер матча.
+var _bot_ctx := {}
+var _bot_token := 0
+var _bot_started_ms := 0
+## Поиск идёт в отдельном потоке (окно не подтормаживает). false — по шагам
+## в _process с бюджетом bot_budget_usec на кадр.
+var bot_use_thread := true
+var _bot_thread: Thread = null
+## Растёт с каждым новым матчем: решение старого матча не применяется.
+var match_serial := 0
+
+## Сценарии: позиция первого раунда (--start-fen=...) и кадр во время хода
+## перчаток (--shot-bot=think:N / move:N — через N мс после начала раздумий
+## или анимации первого хода перчаток после окончания --play).
+var _start_fen := ""
+var _shot_bot_phase := ""
+var _shot_bot_ms := -1
+var _shot_deadline := -1
+
 var _tween: Tween
 var _shot_path := ""
 var _shot_ms := -1
@@ -124,12 +164,24 @@ func _ready() -> void:
 	overlay.new_match_requested.connect(_on_match_over_new_match)
 	overlay.new_match_confirmed.connect(confirm_new_match)
 	overlay.new_match_cancelled.connect(cancel_new_match)
+	overlay.mode_chosen.connect(_on_mode_chosen)
 	_deal_rng.randomize()
 	_parse_args()
+	if bot_seed >= 0:
+		bot.seed_bot(bot_seed)
+	# Старые сценарии (--play без --mode) — локальная игра вдвоём, как раньше.
+	if initial_mode < 0 and not _play_queue.is_empty():
+		initial_mode = ChaosMatch.Mode.TWO_PLAYERS
 	if _cli_position:
 		load_test_position(position_index)
+	elif initial_mode >= 0:
+		start_new_match(initial_mode)
 	else:
-		start_new_match()
+		# Первый запуск: стол с начальной расстановкой, поверх — выбор режима.
+		_show_game()
+		_update_info()
+		hud.visible = false
+		overlay.open_mode_select(ChaosMatch.Mode.VS_GLOVES)
 	if not _play_queue.is_empty():
 		move_animation_finished.connect(_play_next_scripted)
 		_play_next_scripted.call_deferred()
@@ -175,6 +227,7 @@ func new_round() -> void:
 func _reset_view() -> void:
 	if _tween and _tween.is_valid():
 		_tween.kill()
+	cancel_bot()
 	busy = false
 	pending_promotion.clear()
 	hud.show_promotion(false)
@@ -209,6 +262,9 @@ func _show_game() -> void:
 
 
 func _update_info() -> void:
+	if not sandbox and match_state.vs_gloves():
+		hud.set_info("Против перчаток — вы управляете ближней стороной.   ЛКМ — фигура и клетка   H — мои карты   M — Молоток   P — Пепельница   Enter — подтвердить   Esc — отмена   R — новый матч   F2 — тестовые позиции")
+		return
 	if not sandbox:
 		hud.set_info("ЛКМ — фигура и клетка   H — мои карты   M — Молоток   P — Пепельница   Enter — подтвердить   ПКМ / Esc — отмена   R — новый матч   F2 — тестовые позиции")
 		return
@@ -248,8 +304,12 @@ func load_test_position(index: int) -> void:
 # --- Матч ---------------------------------------------------------------------------
 
 ## Новый матч: счёт 0:0, раунд 1, новая раздача, классическая позиция.
-func start_new_match() -> void:
+func start_new_match(mode := -1) -> void:
 	overlay.close_confirm()
+	overlay.close_mode_select()
+	if mode >= 0:
+		match_state.mode = mode
+	match_serial += 1
 	sandbox = false
 	_match_game = null
 	position_index = 0
@@ -267,6 +327,9 @@ func _start_match_round() -> void:
 	_reset_view()
 	game = ChaosGame.new()
 	match_state.setup_round(game)
+	if _start_fen != "" and match_state.round_number == 1:
+		game.setup(_start_fen, game.hand_kinds(ChessGame.WHITE), game.hand_kinds(ChessGame.BLACK), ChaosGame.full_stock())
+		_start_fen = ""
 	game.seed_items(item_seed)
 	if not forced_hammer.is_empty() and match_state.round_number == 1:
 		game.set_hammer_candidates(forced_hammer)
@@ -302,7 +365,7 @@ func _sync_match() -> void:
 
 ## Ввод в доску закрыт: открыт экран матча или подтверждение.
 func is_board_locked() -> bool:
-	return overlay.is_open() or (not sandbox and not match_state.is_playing())
+	return overlay.is_open() or (not sandbox and not match_state.is_playing()) or is_bot_turn()
 
 
 func _refresh_match_ui() -> void:
@@ -371,7 +434,7 @@ func request_new_match() -> void:
 func confirm_new_match() -> void:
 	if sandbox or not overlay.is_confirm_open():
 		return
-	start_new_match()
+	start_new_match(overlay.selected_mode)
 
 
 func cancel_new_match() -> void:
@@ -380,14 +443,29 @@ func cancel_new_match() -> void:
 
 func _on_match_over_new_match() -> void:
 	if not sandbox and match_state.phase == ChaosMatch.Phase.MATCH_OVER and not overlay.is_confirm_open():
-		start_new_match()
+		start_new_match(overlay.selected_mode)
+
+
+## Экран выбора режима (первый запуск): новый матч в выбранном режиме.
+func _on_mode_chosen(mode: int) -> void:
+	if not overlay.is_mode_select_open():
+		return
+	start_new_match(mode)
 
 
 ## Клавиши экранов матча. true — событие обработано.
 func _match_key(keycode: int) -> bool:
+	if overlay.is_mode_select_open():
+		match keycode:
+			KEY_1, KEY_KP_1: _on_mode_chosen(ChaosMatch.Mode.VS_GLOVES)
+			KEY_2, KEY_KP_2: _on_mode_chosen(ChaosMatch.Mode.TWO_PLAYERS)
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE: _on_mode_chosen(overlay.selected_mode)
+		return true
 	if overlay.is_confirm_open():
 		match keycode:
 			KEY_ESCAPE: cancel_new_match()
+			KEY_G: overlay.select_mode(ChaosMatch.Mode.VS_GLOVES)
+			KEY_T: overlay.select_mode(ChaosMatch.Mode.TWO_PLAYERS)
 		return true
 	if sandbox or match_state.is_playing():
 		return false
@@ -408,6 +486,12 @@ func _match_key(keycode: int) -> bool:
 		KEY_0:
 			if match_state.phase == ChaosMatch.Phase.CHOOSING:
 				choose_redraw()
+		KEY_G:
+			if match_state.phase == ChaosMatch.Phase.MATCH_OVER:
+				overlay.select_mode(ChaosMatch.Mode.VS_GLOVES)
+		KEY_T:
+			if match_state.phase == ChaosMatch.Phase.MATCH_OVER:
+				overlay.select_mode(ChaosMatch.Mode.TWO_PLAYERS)
 		KEY_R: request_new_match()
 		KEY_F2: load_test_position(1)
 	return true
@@ -1105,6 +1189,120 @@ func _refresh_marks() -> void:
 		board.set_mark(pending.to, BoardView.Mark.PENDING)
 
 
+# --- Перчатки-соперник (этап 5) ---------------------------------------------------------
+
+## Сейчас ход перчаток в одиночном матче (ввод игрока в доску закрыт).
+func is_bot_turn() -> bool:
+	return not sandbox and match_state.vs_gloves() and match_state.is_playing() \
+		and not game.is_over() and match_state.is_bot_color(game.side_to_move)
+
+
+## Каждый кадр: начать поиск, продолжить его или применить готовое решение.
+## Пока открыт экран или подтверждение, перчатки ждут.
+func _bot_tick() -> void:
+	if not bot_thinking:
+		if is_bot_turn() and not busy and not overlay.is_open() and not hud.is_promotion_open():
+			_start_bot()
+		return
+	if not is_bot_turn() or not _bot_ctx_valid():
+		cancel_bot()
+		return
+	if _bot_thread != null:
+		if _bot_thread.is_alive():
+			return
+		_bot_thread.wait_to_finish()
+		_bot_thread = null
+	if overlay.is_open() or busy:
+		return
+	if not bot.is_done():
+		bot.step(bot_budget_usec)
+		return
+	if Time.get_ticks_msec() - _bot_started_ms < bot_min_think_ms:
+		return
+	execute_bot_decision(bot.decision, _bot_ctx.token)
+
+
+func _start_bot() -> void:
+	_bot_token += 1
+	_bot_ctx = {"token": _bot_token, "game_id": game.get_instance_id(), "ply": game.history.size(),
+		"round": match_state.round_number, "match": match_serial}
+	bot_thinking = true
+	_bot_started_ms = Time.get_ticks_msec()
+	bot.begin(game)
+	_arm_bot_shot("think")
+	if bot_use_thread and not bot.is_done():
+		_bot_thread = Thread.new()
+		_bot_thread.start(_bot_worker)
+	_set_gloves_thinking(true)
+	_refresh()
+
+
+func _bot_ctx_valid() -> bool:
+	return not _bot_ctx.is_empty() and _bot_ctx.token == _bot_token and _bot_ctx.game_id == game.get_instance_id() \
+		and _bot_ctx.ply == game.history.size() and _bot_ctx.round == match_state.round_number \
+		and _bot_ctx.match == match_serial and not sandbox
+
+
+## Поток поиска: только копии партии внутри бота, сцену не трогает.
+func _bot_worker() -> void:
+	while not bot.step(50000) and not bot.abort:
+		pass
+
+
+func _stop_bot_thread() -> void:
+	if _bot_thread == null:
+		return
+	bot.abort = true
+	_bot_thread.wait_to_finish()
+	_bot_thread = null
+
+
+func _exit_tree() -> void:
+	_stop_bot_thread()
+
+
+## Прерывает поиск и ожидающее решение (новый матч, тесты, новый раунд).
+func cancel_bot() -> void:
+	_stop_bot_thread()
+	_bot_token += 1
+	_bot_ctx = {}
+	if bot_thinking:
+		bot_thinking = false
+		_set_gloves_thinking(false)
+
+
+func _set_gloves_thinking(on: bool) -> void:
+	hud.thinking = on
+	for g in [glove_left, glove_right]:
+		g.set_thinking(on)
+		g.set_glow(on)
+
+
+## Применяет решение бота: только своё (тот же токен), только к той же партии,
+## тому же ходу, раунду и матчу. Действие подтверждается правилами один раз,
+## затем — анимация перчатки. false — ничего не изменилось.
+func execute_bot_decision(action: Dictionary, token: int) -> bool:
+	if token != _bot_token or not bot_thinking or not _bot_ctx_valid():
+		return false
+	bot_thinking = false
+	_set_gloves_thinking(false)
+	_bot_ctx = {}
+	if action.is_empty() or not is_bot_turn() or busy or not GloveBot.is_current(action, game):
+		return false
+	if not GloveBot.apply_action(action, game):
+		push_error("Glove decision rejected by the rules: " + GloveBot.describe(action))
+		return false
+	bot_actions_applied += 1
+	bot_last_action = action
+	_arm_bot_shot("move")
+	print("Перчатки (%s): %s за %d мс, вариантов %d" % [ChaosMatch.color_name(action.color), GloveBot.describe(action), bot.elapsed_ms, bot.candidates_total])
+	if board.files != game.width:
+		board.build_for(game)
+		board.sync_from(game)
+	_start_move_animation(game.history[-1])
+	return true
+
+
 # --- Аргументы командной строки (проверка и скриншоты) ---------------------------------
 # godot --path . -- --position=3 --moves="e2e4 e7e5" --play="g1f3 b8c6" --screenshot=shot.png
 
@@ -1132,7 +1330,22 @@ func _parse_args() -> void:
 			item_seed = arg.get_slice("=", 1).to_int()
 		elif arg.begins_with("--hammer="):
 			forced_hammer = Array(arg.get_slice("=", 1).split(",", false))
-	if _shot_path != "" and _shot_ms < 0:
+		elif arg.begins_with("--mode="):
+			var m := arg.get_slice("=", 1).to_lower()
+			initial_mode = ChaosMatch.Mode.TWO_PLAYERS if m in ["duo", "two", "2", "hotseat"] else ChaosMatch.Mode.VS_GLOVES
+		elif arg.begins_with("--start-fen="):
+			_start_fen = arg.substr("--start-fen=".length())
+		elif arg.begins_with("--shot-bot="):
+			var v := arg.get_slice("=", 1)
+			_shot_bot_phase = v.get_slice(":", 0)
+			_shot_bot_ms = v.get_slice(":", 1).to_int()
+		elif arg.begins_with("--bot-seed="):
+			bot_seed = arg.get_slice("=", 1).to_int()
+		elif arg.begins_with("--bot-think-ms="):
+			bot_min_think_ms = arg.get_slice("=", 1).to_int()
+	if _shot_path != "" and _shot_bot_ms >= 0:
+		_shot_ms = 1 << 30
+	elif _shot_path != "" and _shot_ms < 0:
 		_shot_after_play = true
 		_shot_ms = 1500
 
@@ -1154,6 +1367,9 @@ static func parse_hands(text: String) -> Array:
 ## войти в просмотр карты (и выбрать ход) без подтверждения.
 func _play_next_scripted() -> void:
 	if _play_queue.is_empty():
+		return
+	# Ход перчаток в одиночном матче: сценарий продолжится после их анимации.
+	if is_bot_turn() or busy:
 		return
 	var u := _play_queue[0]
 	_play_queue.remove_at(0)
@@ -1281,10 +1497,19 @@ func _hand_card_of_kind(kind: int) -> int:
 var _elapsed_ms := 0.0
 
 
+func _arm_bot_shot(phase: String) -> void:
+	if _shot_path != "" and _shot_bot_phase == phase and _play_queue.is_empty() and _shot_deadline < 0:
+		_shot_deadline = Time.get_ticks_msec() + _shot_bot_ms
+
+
 func _process(delta: float) -> void:
+	_bot_tick()
 	if _shot_path == "":
 		return
-	if _shot_after_play and (busy or not _play_queue.is_empty()):
+	if _shot_deadline >= 0 and Time.get_ticks_msec() >= _shot_deadline:
+		_shot_ms = 0
+		_shot_after_play = false
+	if _shot_after_play and (busy or bot_thinking or not _play_queue.is_empty() or is_bot_turn()):
 		return
 	_elapsed_ms += delta * 1000.0
 	if _elapsed_ms >= _shot_ms:

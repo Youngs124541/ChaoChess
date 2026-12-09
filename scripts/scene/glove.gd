@@ -12,6 +12,8 @@ var rest_position := Vector3.ZERO
 var rest_rotation := Vector3.ZERO
 ## Пока true, перчатка покачивается сама. Анимация хода выключает это.
 var idle := true
+## Перчатки выбирают ход (этап 5): пальцы барабанят, перчатка наклоняется к доске.
+var thinking := false
 
 var _time := 0.0
 var _fingers: Array[Node3D] = []
@@ -38,6 +40,11 @@ func _process(delta: float) -> void:
 		var bob := sin(_time * bob_speed) * bob_amplitude
 		position = rest_position + Vector3(0, bob, 0)
 		rotation = rest_rotation + Vector3(sin(_time * bob_speed * 0.5) * 0.05, 0, sin(_time * bob_speed * 0.7) * 0.06)
+		if thinking:
+			position += Vector3(0, 0.25, 0.35)
+			rotation.x += 0.25
+			for i in _fingers.size():
+				_fingers[i].rotation.x = 0.15 + maxf(0.0, sin(_time * 9.0 - i * 0.9)) * 0.7
 
 
 ## 0 — раскрытая ладонь, 1 — пальцы сжаты вокруг фигуры.
@@ -46,6 +53,12 @@ func set_grip(amount: float) -> void:
 		_fingers[i].rotation.x = lerpf(0.15, 1.25, amount)
 	if _thumb:
 		_thumb.rotation.y = lerpf(0.9, 0.25, amount) * (1.0 if is_left else -1.0)
+
+
+func set_thinking(on: bool) -> void:
+	thinking = on
+	if not on:
+		set_grip(0.0)
 
 
 func set_glow(on: bool) -> void:

@@ -14,6 +14,8 @@ signal redraw_chosen
 signal new_match_requested
 signal new_match_confirmed
 signal new_match_cancelled
+## Этап 5: выбран режим на экране выбора режима.
+signal mode_chosen(mode: int)
 
 const GOLD := Color(1, 0.85, 0.5)
 const TEXT := Color(0.92, 0.88, 1.0)
@@ -39,6 +41,11 @@ var _pulse: Tween
 var _last_press_msec := -1000
 var _last_press_position := Vector2.ZERO
 var _last_press_phase := -1
+## Режим следующего матча (экран выбора, подтверждение, итог матча).
+var selected_mode: int = ChaosMatch.Mode.VS_GLOVES
+var _mode_root: Control
+## Переключатели режима на подтверждении и итоге матча.
+var _mode_toggles: Array[Button] = []
 
 
 func _ready() -> void:
@@ -77,12 +84,13 @@ func _ready() -> void:
 	_panel.add_child(_content)
 
 	_build_confirm()
+	_build_mode_select()
 	hide_all()
 
 
 ## Второй клик в том же месте может попасть на новую кнопку после перехода.
 func _input(event: InputEvent) -> void:
-	if shown_phase < 0 or is_confirm_open():
+	if shown_phase < 0 or is_confirm_open() or is_mode_select_open():
 		return
 	if not (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT):
 		return
@@ -126,10 +134,116 @@ func _build_confirm() -> void:
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 18)
 	col.add_child(row)
+	_mode_toggle_row(col)
+	col.move_child(row, -1)
 	var yes := _make_button(row, "Да, новый матч", "ConfirmYes", 220)
 	yes.pressed.connect(func(): new_match_confirmed.emit())
 	var no := _make_button(row, "Отмена (Esc)", "ConfirmNo", 200)
 	no.pressed.connect(func(): new_match_cancelled.emit())
+
+
+## Экран выбора режима (первый запуск матча).
+func _build_mode_select() -> void:
+	_mode_root = Control.new()
+	_mode_root.name = "ModeSelect"
+	_mode_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_mode_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	_root.add_child(_mode_root)
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.01, 0.04, 0.62)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_mode_root.add_child(dim)
+	var p := PanelContainer.new()
+	p.add_theme_stylebox_override("panel", _box(Color(0.05, 0.03, 0.09, 0.96), Color(0.95, 0.75, 0.35, 0.9)))
+	p.set_anchors_preset(Control.PRESET_CENTER)
+	p.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	p.grow_vertical = Control.GROW_DIRECTION_BOTH
+	p.custom_minimum_size = Vector2(720, 0)
+	_mode_root.add_child(p)
+	var col := VBoxContainer.new()
+	col.alignment = BoxContainer.ALIGNMENT_CENTER
+	col.add_theme_constant_override("separation", 14)
+	p.add_child(col)
+	_make_label(col, 46, GOLD).text = "ChaoChess"
+	_make_label(col, 20, TEXT).text = "Матч до трёх матов. Выберите режим:"
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 22)
+	col.add_child(row)
+	var options := [
+		[ChaosMatch.Mode.VS_GLOVES, "Против перчаток (1)", "ModeVsGloves",
+			"Вы играете ближней стороной. Перчатки сами ходят, играют карты и предметы и выбирают свои карты между раундами."],
+		[ChaosMatch.Mode.TWO_PLAYERS, "Два игрока (2)", "ModeTwoPlayers",
+			"Оба человека за одним устройством, по очереди, с закрытой передачей управления между раундами."],
+	]
+	for o in options:
+		var box := VBoxContainer.new()
+		box.add_theme_constant_override("separation", 8)
+		row.add_child(box)
+		var b := _make_button(box, o[1], o[2], 320)
+		b.add_theme_font_size_override("font_size", 24)
+		b.custom_minimum_size.y = 60
+		var mode: int = o[0]
+		b.pressed.connect(func(): mode_chosen.emit(mode))
+		var hint := _make_label(box, 16, DIM_TEXT)
+		hint.text = o[3]
+		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		hint.custom_minimum_size = Vector2(320, 0)
+	_make_label(col, 15, DIM_TEXT).text = "Первый раунд: вы — белые, перчатки — чёрные. Дальше цвета чередуются."
+	_mode_root.visible = false
+
+
+func open_mode_select(current: int) -> void:
+	selected_mode = current
+	_mode_root.visible = true
+	_mode_root.move_to_front()
+	var b: Button = _mode_root.find_child("ModeVsGloves" if current == ChaosMatch.Mode.VS_GLOVES else "ModeTwoPlayers", true, false)
+	_focus_later.call_deferred(b.get_instance_id())
+
+
+func close_mode_select() -> void:
+	_mode_root.visible = false
+
+
+func is_mode_select_open() -> bool:
+	return _mode_root != null and _mode_root.visible
+
+
+## Строка «Режим: [Против перчаток] [Два игрока]» для нового матча.
+func _mode_toggle_row(parent: Control) -> void:
+	var row := HBoxContainer.new()
+	row.name = "ModeRow"
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 10)
+	parent.add_child(row)
+	var l := _make_label(row, 18, DIM_TEXT)
+	l.text = "Режим нового матча:"
+	for o in [[ChaosMatch.Mode.VS_GLOVES, "Против перчаток (G)", "ToggleVsGloves"], [ChaosMatch.Mode.TWO_PLAYERS, "Два игрока (T)", "ToggleTwoPlayers"]]:
+		var b := _make_button(row, o[1], o[2], 210)
+		b.add_theme_font_size_override("font_size", 17)
+		b.custom_minimum_size.y = 40
+		b.toggle_mode = true
+		b.focus_mode = Control.FOCUS_NONE
+		b.set_meta("mode", o[0])
+		var mode: int = o[0]
+		b.pressed.connect(func(): select_mode(mode))
+		_mode_toggles.append(b)
+	_sync_toggles()
+
+
+func select_mode(mode: int) -> void:
+	selected_mode = mode
+	_sync_toggles()
+
+
+func _sync_toggles() -> void:
+	var alive: Array[Button] = []
+	for b in _mode_toggles:
+		if is_instance_valid(b) and not b.is_queued_for_deletion():
+			b.set_pressed_no_signal(int(b.get_meta("mode")) == selected_mode)
+			alive.append(b)
+	_mode_toggles = alive
 
 
 # --- Показ ----------------------------------------------------------------------------
@@ -149,6 +263,8 @@ func hide_all() -> void:
 
 ## Перестраивает экран под фазу матча. PLAYING — экран скрыт.
 func show_for(ms: ChaosMatch, reason := "") -> void:
+	if ms != null and ms.phase == ChaosMatch.Phase.MATCH_OVER and shown_phase != ChaosMatch.Phase.MATCH_OVER:
+		selected_mode = ms.mode
 	var confirm_open := is_confirm_open()
 	var confirm_text := _confirm_label.text
 	hide_all()
@@ -178,12 +294,13 @@ func show_for(ms: ChaosMatch, reason := "") -> void:
 
 
 func is_open() -> bool:
-	return shown_phase >= 0 or is_confirm_open()
+	return shown_phase >= 0 or is_confirm_open() or is_mode_select_open()
 
 
 func open_confirm(ms: ChaosMatch) -> void:
 	_confirm_label.text = "Текущий счёт %d : %d (раунд %d) будет сброшен, карты раздадут заново." % [
 		ms.score[0], ms.score[1], ms.round_number]
+	select_mode(ms.mode)
 	_confirm_root.visible = true
 	_confirm_root.move_to_front()
 	var no_btn: Button = _confirm_root.find_child("ConfirmNo", true, false)
@@ -221,7 +338,8 @@ func _build_round_result(ms: ChaosMatch, reason: String) -> void:
 		r.custom_minimum_size = Vector2(580, 0)
 	_make_label(_content, 20, Color(0.7, 1.0, 0.8) if w >= 0 else DIM_TEXT).text = result_line(ms)
 	_score_row(ms, 34)
-	_make_label(_content, 16, DIM_TEXT).text = "Матч до %d матов. Дальше оба игрока по очереди решают, что сделать с оставшимися картами." % ChaosMatch.TARGET_SCORE
+	_make_label(_content, 16, DIM_TEXT).text = ("Матч до %d матов. Дальше вы решаете, что сделать со своими оставшимися картами; перчатки выбирают свои сами." if ms.vs_gloves() \
+		else "Матч до %d матов. Дальше оба игрока по очереди решают, что сделать с оставшимися картами.") % ChaosMatch.TARGET_SCORE
 	(_content.get_child(-1) as Label).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	primary_button = _make_button(_content, "К выбору карт (Enter)", "ContinueButton", 300)
 	primary_button.pressed.connect(func(): continue_requested.emit())
@@ -252,6 +370,10 @@ func _build_choice(ms: ChaosMatch) -> void:
 	var info := _make_label(_content, 17, DIM_TEXT)
 	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	info.custom_minimum_size = Vector2(600, 0)
+	if ms.vs_gloves():
+		var note := _make_label(_content, 16, Color(0.82, 0.7, 1.0))
+		note.name = "GloveChoiceNote"
+		note.text = "Перчатки выберут свои карты сами. Их выбор и новые карты скрыты."
 	if cards.is_empty():
 		info.text = "Рука пуста: сыгранные и сожжённые карты не переносятся."
 		_make_label(_content, 22, TEXT).text = "Вы получите 3 случайные карты."
@@ -299,6 +421,7 @@ func _build_match_over(ms: ChaosMatch, reason: String) -> void:
 	_score_row(ms, 40)
 	var arrow := _make_label(_content, 20, Color(0.7, 1.0, 0.8))
 	arrow.text = "▼  Сыграть ещё раз  ▼"
+	_mode_toggle_row(_content)
 	primary_button = _make_button(_content, "Новый матч (Enter)", "NewMatchButton", 320)
 	primary_button.add_theme_font_size_override("font_size", 28)
 	primary_button.custom_minimum_size.y = 62
