@@ -140,10 +140,7 @@ func new_round() -> void:
 	var hands := _round_hands(entry)
 	game.setup(entry.fen, hands[0], hands[1], entry.get("stock", ChaosGame.full_stock()))
 	var seed: int = item_seed if item_seed >= 0 else int(entry.get("item_seed", -1))
-	if seed >= 0:
-		game.seed_items(seed)
-	else:
-		game.item_rng.randomize()
+	game.seed_items(seed)
 	var offer: Array = forced_hammer if not forced_hammer.is_empty() else entry.get("hammer", [])
 	if not offer.is_empty():
 		game.set_hammer_candidates(offer)

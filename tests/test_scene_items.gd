@@ -23,9 +23,32 @@ func run_async(p_tree: SceneTree) -> void:
 	await test_ashtray_preview_keeps_randomness()
 	await test_black_glove_item_and_spam()
 	await test_restart_during_item()
+	await test_open_hand_leaves_items_accessible()
 	await test_hud_leaves_board_clickable()
 	main.queue_free()
 	await frames(2)
+
+
+func test_open_hand_leaves_items_accessible() -> void:
+	main.forced_hands = [[S, S, S], [E, E, E]]
+	main.load_test_position(0)
+	main.toggle_hand()
+	await frames(3)
+	var hand: Control = main.hud._hand_panels[0]
+	var items: Control = main.hud._item_panels[0]
+	check(not hand.get_global_rect().intersects(items.get_global_rect()),
+		"an open hand with three blocked cards fits above the items")
+	var scroll: ScrollContainer = main.hud._hand_scrolls[0]
+	scroll.scroll_vertical = ceili(scroll.get_v_scroll_bar().max_value)
+	await frames(2)
+	var last_card: Control = main.hud._hand_cards[0].get_child(2)
+	check(scroll.scroll_vertical > 0 and scroll.get_global_rect().encloses(last_card.get_global_rect()),
+		"the last card can be scrolled fully into view")
+	await click_gui(item_face(0, HAMMER).get_global_rect().get_center())
+	check(main.mode == main.Mode.ITEM and main.item_kind == HAMMER and not main.hand_open,
+		"clicking an item with the hand open selects the item")
+	main.forced_hands.clear()
+	main.load_test_position(0)
 
 
 func item_face(color: int, kind: int) -> ItemFace:

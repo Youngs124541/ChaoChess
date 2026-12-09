@@ -76,14 +76,15 @@ var _next_card_id := 1
 var items := [[0, 0], [0, 0]]
 ## Фигура под «Молотком» по цвету владельца (внутренние координаты).
 var frozen: Array[Vector2i] = [ChessMove.NO_SQUARE, ChessMove.NO_SQUARE]
-## Случайность предметов: набор «Молотка» и карта для «Пепельницы».
+## Выбор карты для «Пепельницы» отделён от просмотра целей «Молотка».
 var item_rng := RandomNumberGenerator.new()
+var _hammer_rng := RandomNumberGenerator.new()
 ## Зафиксированный набор «Молотка»: {"color", "ply", "squares"}.
 var _hammer_offer := {}
 
 
 func _init() -> void:
-	item_rng.randomize()
+	seed_items()
 	super._init()
 
 
@@ -113,8 +114,13 @@ func load_fen(fen: String) -> bool:
 
 
 ## Воспроизводимые предметы для тестов и тестовых позиций.
-func seed_items(seed: int) -> void:
-	item_rng.seed = seed
+func seed_items(seed := -1) -> void:
+	if seed < 0:
+		item_rng.randomize()
+		_hammer_rng.randomize()
+	else:
+		item_rng.seed = seed
+		_hammer_rng.seed = hash("hammer:%d" % seed)
 
 
 ## Случайная раздача: HAND_SIZE карт каждому, виды равновероятны, повторы
@@ -433,7 +439,7 @@ func hammer_candidates() -> Array[Vector2i]:
 		pick = pool
 	else:
 		for i in range(pool.size() - 1, 0, -1):
-			var j := item_rng.randi_range(0, i)
+			var j := _hammer_rng.randi_range(0, i)
 			var tmp := pool[i]
 			pool[i] = pool[j]
 			pool[j] = tmp
@@ -551,6 +557,8 @@ func _copy_extra(g: ChessGame) -> void:
 	c._hammer_offer = _hammer_offer.duplicate(true)
 	c.item_rng.seed = item_rng.seed
 	c.item_rng.state = item_rng.state
+	c._hammer_rng.seed = _hammer_rng.seed
+	c._hammer_rng.state = _hammer_rng.state
 
 
 func _has_extra_action(color: int) -> bool:

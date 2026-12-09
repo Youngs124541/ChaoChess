@@ -347,6 +347,12 @@ func test_ashtray_seeded_burn() -> void:
 		c.item_status(ASHTRAY)
 		c.duplicate_game()
 	check(ashtray(c, "e2e4") and c.hand_kinds(B) == a.hand_kinds(B), "previews before confirm do not change the burned card")
+	var d := igame(START, [], [E, S, R], 77)
+	var burn_state := d.item_rng.state
+	d.hammer_candidates()
+	check(d.item_rng.state == burn_state, "previewing hammer targets leaves ashtray randomness untouched")
+	check(ashtray(d, "e2e4") and d.hand_kinds(B) == a.hand_kinds(B),
+		"switching from a hammer preview to ashtray burns the same card")
 	var m: ChessMove = a.history[-1]
 	check(m.item_kind == ASHTRAY and m.hand_after == 2 and not m.has_card() and m.card_kind == -1, "history records fact and new size only")
 

@@ -13,6 +13,8 @@ signal action_cancelled
 signal item_chosen(kind: int)
 
 const PIECE_NAMES := {1: "пешка", 2: "конь", 3: "слон", 4: "ладья", 5: "ферзь", 6: "король"}
+## Оставляет под рукой место для кнопки и предметов при высоте окна 900.
+const HAND_SCROLL_HEIGHT := 300.0
 
 var _turn_label: Label
 var _check_label: Label
@@ -29,6 +31,7 @@ var _promo_buttons: Array[Button] = []
 var _hand_panels: Array[PanelContainer] = []
 var _hand_info: Array[Label] = []
 var _hand_alert: Array[Label] = []
+var _hand_scrolls: Array[ScrollContainer] = []
 var _hand_cards: Array[VBoxContainer] = []
 var _hand_buttons: Array[Button] = []
 var _action_panel: PanelContainer
@@ -146,7 +149,11 @@ func _build_hand_panel(root: Control, color: int) -> void:
 		p.position = Vector2(10, 128)
 	else:
 		p.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-		p.position = Vector2(-282, 128)
+		p.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+		p.offset_left = -282
+		p.offset_right = -10
+		p.offset_top = 128
+		p.offset_bottom = 128
 	root.add_child(p)
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 6)
@@ -158,10 +165,15 @@ func _build_hand_panel(root: Control, color: int) -> void:
 	var alert := _make_label(col, 14, Color(1, 0.45, 0.35))
 	alert.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	alert.custom_minimum_size = Vector2(236, 0)
+	var scroll := ScrollContainer.new()
+	scroll.name = "HandScroll"
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	col.add_child(scroll)
 	var cards := VBoxContainer.new()
 	cards.name = "Cards"
 	cards.add_theme_constant_override("separation", 6)
-	col.add_child(cards)
+	cards.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(cards)
 	var btn := Button.new()
 	btn.name = "ToggleHand"
 	btn.text = "Показать мои карты"
@@ -172,6 +184,7 @@ func _build_hand_panel(root: Control, color: int) -> void:
 	_hand_panels.append(p)
 	_hand_info.append(info)
 	_hand_alert.append(alert)
+	_hand_scrolls.append(scroll)
 	_hand_cards.append(cards)
 	_hand_buttons.append(btn)
 
@@ -389,6 +402,9 @@ func update_hands(game: ChaosGame, open_color: int, input_ok: bool) -> void:
 		if n == 0:
 			var empty := _make_label(box, 14, Color(0.6, 0.58, 0.7))
 			empty.text = "Рука пуста"
+		var scroll := _hand_scrolls[color]
+		scroll.custom_minimum_size.y = minf(box.get_combined_minimum_size().y, HAND_SCROLL_HEIGHT)
+		scroll.scroll_vertical = 0
 		var btn := _hand_buttons[color]
 		btn.visible = active and input_ok and n > 0
 		btn.text = "Скрыть карты (H)" if show_faces else "Показать мои карты (H)"
