@@ -112,7 +112,10 @@ func test_mate_scores_once() -> void:
 	# Мат белыми во втором раунде.
 	var g2 := round_game(m)
 	check(play(g2, "e2e4 e7e5 f1c4 b8c6 d1h5 g8f6 h5f7"), "scholar's mate")
-	check(m.record_result(g2) and m.score == [1, 1] and m.points_awarded == 2, "white mate: 1:1")
+	check(m.record_result(g2) and m.score == [0, 2] and m.points_awarded == 2,
+		"the opponent also scores when playing white in round 2")
+	finish_choices(m)
+	check(m.color_for(ChaosMatch.Participant.PLAYER) == W, "the player returns to white in round 3")
 
 
 func test_draws_keep_score() -> void:
@@ -170,7 +173,7 @@ func test_decisive_mate_at_two_all() -> void:
 	var e := new_match()
 	e.set_score(2, 1)
 	var g3 := round_game(e)
-	fool_mate(g3)
+	check(play(g3, "e2e4 e7e5 f1c4 b8c6 d1h5 g8f6 h5f7"), "the opponent mates as white at 2:1")
 	check(e.record_result(g3) and e.score == [2, 2] and e.phase == PH.ROUND_RESULT, "2:1 -> 2:2 is not the end")
 
 
@@ -184,7 +187,8 @@ func test_draw_at_two_all() -> void:
 	check(m.phase == PH.PLAYING and m.round_number == 6 and m.score == [2, 2], "next round at 2:2")
 	var g2 := round_game(m)
 	fool_mate(g2)
-	check(m.record_result(g2) and m.phase == PH.MATCH_OVER and m.score == [2, 3], "then the next mate decides")
+	check(m.record_result(g2) and m.phase == PH.MATCH_OVER and m.score == [3, 2]
+		and m.match_winner == ChaosMatch.Participant.PLAYER, "the player wins as black after a drawn round")
 
 
 func test_keep_one_draw_two() -> void:
@@ -207,7 +211,8 @@ func test_keep_one_draw_two() -> void:
 	check(m.phase == PH.PLAYING and m.round_number == 2, "round 2 starts after both choices")
 	check(m.round_hands[W] == [R] + white_new and m.round_hands[B] == [E] + black_new, "kept card + 2 new from the phase-2 pool")
 	var g2 := round_game(m)
-	check(g2.hand(W).size() == 3 and g2.hand(W)[0].kind == R and g2.hand(B)[0].kind == E, "kept cards are in the new round's hands")
+	check(g2.hand(B).size() == 3 and g2.hand(B)[0].kind == R and g2.hand(W)[0].kind == E,
+		"kept cards follow each participant to the new color")
 
 
 func test_full_exchange() -> void:
@@ -369,7 +374,7 @@ func test_new_match_resets() -> void:
 	var m := new_match(8)
 	m.set_score(2, 1)
 	var g := round_game(m)
-	fool_mate(g)
+	check(play(g, "e2e4 e7e5 f1c4 b8c6 d1h5 g8f6 h5f7"), "the opponent mates as white before reset")
 	m.record_result(g)
 	check(m.score == [2, 2], "2:2 before reset")
 	m.new_match()

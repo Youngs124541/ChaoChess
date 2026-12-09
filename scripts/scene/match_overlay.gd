@@ -36,6 +36,9 @@ var shown_phase := -1
 var keep_buttons := {}
 var redraw_button: Button
 var _pulse: Tween
+var _last_press_msec := -1000
+var _last_press_position := Vector2.ZERO
+var _last_press_phase := -1
 
 
 func _ready() -> void:
@@ -75,6 +78,22 @@ func _ready() -> void:
 
 	_build_confirm()
 	hide_all()
+
+
+## Второй клик в том же месте может попасть на новую кнопку после перехода.
+func _input(event: InputEvent) -> void:
+	if shown_phase < 0 or is_confirm_open():
+		return
+	if not (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT):
+		return
+	var now := Time.get_ticks_msec()
+	if shown_phase != _last_press_phase and now - _last_press_msec < 350 \
+		and event.position.distance_to(_last_press_position) <= 8.0:
+		get_viewport().set_input_as_handled()
+		return
+	_last_press_msec = now
+	_last_press_position = event.position
+	_last_press_phase = shown_phase
 
 
 func _build_confirm() -> void:
@@ -155,7 +174,7 @@ func show_for(ms: ChaosMatch, reason := "") -> void:
 			_build_match_over(ms, reason)
 	_confirm_root.move_to_front()
 	if primary_button != null and not confirm_open:
-		_focus_later.call_deferred(primary_button)
+		_focus_later.call_deferred(primary_button.get_instance_id())
 
 
 func is_open() -> bool:
@@ -168,13 +187,13 @@ func open_confirm(ms: ChaosMatch) -> void:
 	_confirm_root.visible = true
 	_confirm_root.move_to_front()
 	var no_btn: Button = _confirm_root.find_child("ConfirmNo", true, false)
-	_focus_later.call_deferred(no_btn)
+	_focus_later.call_deferred(no_btn.get_instance_id())
 
 
 func close_confirm() -> void:
 	_confirm_root.visible = false
 	if primary_button != null:
-		_focus_later.call_deferred(primary_button)
+		_focus_later.call_deferred(primary_button.get_instance_id())
 
 
 func is_confirm_open() -> bool:
@@ -187,12 +206,12 @@ static func result_line(ms: ChaosMatch) -> String:
 	var w: int = ms.last_result.winner
 	if w < 0:
 		return "Ничья — очков никто не получает."
-	return "+1 очко: %s." % ("белым" if w == ChessGame.WHITE else "перчаткам")
+	return "+1 очко: %s." % ("игроку" if w == ChaosMatch.Participant.PLAYER else "перчаткам")
 
 
 func _build_round_result(ms: ChaosMatch, reason: String) -> void:
 	var w: int = ms.last_result.get("winner", -1)
-	var title := "Ничья" if w < 0 else ("Мат! Раунд за белыми" if w == ChessGame.WHITE else "Мат! Раунд за перчатками")
+	var title := "Ничья" if w < 0 else ("Мат! Раунд за игроком" if w == ChaosMatch.Participant.PLAYER else "Мат! Раунд за перчатками")
 	_make_label(_content, 20, DIM_TEXT).text = "Раунд %d окончен" % ms.last_result.get("round", ms.round_number)
 	_make_label(_content, 40, GOLD).text = title
 	if reason != "":
@@ -210,24 +229,26 @@ func _build_round_result(ms: ChaosMatch, reason: String) -> void:
 
 func _build_handoff(ms: ChaosMatch) -> void:
 	var c := ms.chooser
+	var is_player := c == ChaosMatch.Participant.PLAYER
+	var next_color := ChaosMatch.color_name(ms.color_for(c, true))
 	_make_label(_content, 18, DIM_TEXT).text = "Перед раундом %d · %s" % [ms.round_number + 1, ms.score_text()]
-	var who := _make_label(_content, 38, GOLD if c == ChessGame.WHITE else Color(0.82, 0.7, 1.0))
+	var who := _make_label(_content, 38, GOLD if is_player else Color(0.82, 0.7, 1.0))
 	who.name = "HandoffTitle"
-	who.text = "Передайте устройство: %s" % ("белым" if c == ChessGame.WHITE else "перчаткам (чёрным)")
+	who.text = "Передайте устройство: %s" % ("игроку" if is_player else "перчаткам")
 	var hint := _make_label(_content, 19, TEXT)
-	hint.text = "Соперник, отвернитесь. Карты %s откроются только после подтверждения." % ("белых" if c == ChessGame.WHITE else "перчаток")
+	hint.text = "Ваш цвет в следующем раунде — %s. Другой участник, отвернитесь." % next_color
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hint.custom_minimum_size = Vector2(580, 0)
-	var label := "Я играю за белых — показать мою руку" if c == ChessGame.WHITE else "Я играю за перчатки — показать мою руку"
-	primary_button = _make_button(_content, label + " (Enter)", "ReadyButton", 580)
+	primary_button = _make_button(_content, "Показать мою руку (Enter)", "ReadyButton", 580)
 	primary_button.pressed.connect(func(): ready_confirmed.emit())
 
 
 func _build_choice(ms: ChaosMatch) -> void:
 	var c := ms.chooser
 	var cards := ms.visible_hand(c)
-	_make_label(_content, 34, GOLD if c == ChessGame.WHITE else Color(0.82, 0.7, 1.0)).text = \
-		"%s: рука на раунд %d" % ["Белые" if c == ChessGame.WHITE else "Перчатки", ms.round_number + 1]
+	var is_player := c == ChaosMatch.Participant.PLAYER
+	_make_label(_content, 34, GOLD if is_player else Color(0.82, 0.7, 1.0)).text = \
+		"%s (%s) · раунд %d" % ["Игрок" if is_player else "Перчатки", ChaosMatch.color_name(ms.color_for(c, true)), ms.round_number + 1]
 	var info := _make_label(_content, 17, DIM_TEXT)
 	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	info.custom_minimum_size = Vector2(600, 0)
@@ -268,7 +289,7 @@ func _build_match_over(ms: ChaosMatch, reason: String) -> void:
 	_make_label(_content, 22, DIM_TEXT).text = "Матч окончен после раунда %d" % ms.last_result.get("round", ms.round_number)
 	var t := _make_label(_content, 46, GOLD)
 	t.name = "MatchWinner"
-	t.text = "Победа белых!" if w == ChessGame.WHITE else "Победа перчаток!"
+	t.text = "Победа игрока!" if w == ChaosMatch.Participant.PLAYER else "Победа перчаток!"
 	if reason != "":
 		var r := _make_label(_content, 18, TEXT)
 		r.text = reason
@@ -367,6 +388,7 @@ func _box(bg: Color, border: Color) -> StyleBoxFlat:
 	return s
 
 
-func _focus_later(b: Button) -> void:
-	if is_instance_valid(b) and b.is_inside_tree() and b.is_visible_in_tree():
+func _focus_later(button_id: int) -> void:
+	var b := instance_from_id(button_id) as Button
+	if b != null and not b.is_queued_for_deletion() and b.is_visible_in_tree():
 		b.grab_focus()

@@ -68,7 +68,7 @@ func press(path: String) -> void:
 
 func test_starts_as_match() -> void:
 	check(not main.sandbox and ms().phase == PH.PLAYING and ms().score == [0, 0] and ms().round_number == 1, "scene starts a match 0:0, round 1")
-	check(main.hud.match_line().contains("раунд 1") and main.hud.match_line().contains("Белые 0 : 0 Перчатки"), "score and round shown during play")
+	check(main.hud.match_line().contains("раунд 1") and main.hud.match_line().contains("Игрок 0 : 0 Перчатки"), "score and round shown during play")
 	check(main.game.to_fen() == ChessGame.START_FEN and main.game.hand(W).size() == 3 and main.game.hand(B).size() == 3, "match round: start position, 3 cards each")
 	check(not main.overlay.is_open() and not main.is_board_locked(), "board open while playing")
 
@@ -82,10 +82,10 @@ func test_mate_scores_once_in_scene() -> void:
 	check(main.busy and ms().phase == PH.PLAYING and ms().score == [0, 0], "no point while the mating move animates")
 	await wait_animation()
 	check(ms().phase == PH.ROUND_RESULT and ms().score == [0, 1] and ms().points_awarded == 1, "mate: one point to the gloves")
-	check(main.overlay.shown_phase == PH.ROUND_RESULT and overlay_text().contains("Белые 0 : 1 Перчатки"), "result screen shows the score")
+	check(main.overlay.shown_phase == PH.ROUND_RESULT and overlay_text().contains("Игрок 0 : 1 Перчатки"), "result screen shows the score")
 	check(overlay_text().contains("Мат") and overlay_text().contains("+1 очко: перчаткам"), "result screen names the winner")
 	check(not main.hud._result_panel.visible, "single-round result panel is not used in the match")
-	check(main.hud.match_line().contains("Белые 0 : 1 Перчатки"), "score panel updated")
+	check(main.hud.match_line().contains("Игрок 0 : 1 Перчатки"), "score panel updated")
 	# Повторы: завершение анимации, обновление интерфейса, клики по доске.
 	main._finish_move()
 	main._sync_match()
@@ -117,7 +117,8 @@ func test_handoff_and_choice_hide_hands() -> void:
 	check(not main.hud.visible and main.overlay._cover.visible, "handoff: table covered, HUD hidden")
 	check(main.overlay.visible_card_faces().is_empty() and main.hud.visible_card_faces().is_empty(), "handoff: no face-up cards")
 	check(card_names_in(overlay_text()).is_empty(), "handoff: no card names")
-	check(overlay_text().contains("Передайте устройство: белым"), "handoff names who gets the device")
+	check(overlay_text().contains("Передайте устройство: игроку") and overlay_text().contains("чёрные"),
+		"handoff tells the player about the switch to black")
 	await press("ReadyButton")
 	check(ms().phase == PH.CHOOSING and ms().chooser == W, "white confirmed ready")
 	await frames(2)
@@ -146,17 +147,36 @@ func test_handoff_and_choice_hide_hands() -> void:
 	for f in main.overlay.visible_card_faces():
 		face_ids.append(f.card_id)
 	check(face_ids == [left_b[0].id, left_b[1].id, left_b[2].id], "black sees only black's leftover")
-	check(not overlay_text().contains("Белые:"), "black's screen says nothing about white")
+	check(not overlay_text().contains("Игрок (чёрные)"), "the opponent's screen omits the first participant's choice")
 	# Чёрные: сброс всего, двойное подтверждение клавишей 0.
 	main._unhandled_input(_key(KEY_0))
 	main._unhandled_input(_key(KEY_0))
 	await frames(2)
 	check(ms().phase == PH.PLAYING and ms().round_number == 2 and not main.overlay.is_open(), "round 2 starts after both choices")
 	check(main.game.hand(W).size() == 3 and main.game.hand(B).size() == 3, "3 cards each, no extras")
-	check(main.game.hand(W)[0].kind == R, "white's kept Rook step carried over")
+	check(main.game.hand(B)[0].kind == R, "the player's kept Rook step follows them to black")
 	check(main.hud.visible and main.hud.open_hand == -1 and main.hud.visible_card_faces().is_empty(), "round 2 starts with closed hands")
 	check(card_names_in(overlay_text()).is_empty(), "no card names left on the match screens")
 	check(main.hud.match_line().contains("раунд 2") and main.hud.match_line().contains("0 : 1"), "round 2 and 0:1 shown")
+	check(main.board.view_from_black and main.hud.player_color == B
+		and main.board.square_to_world(sq("h8")).z > 0 and main.board.square_to_world(sq("h8")).x < 0,
+		"black's home rank is nearest the player and coordinates face the camera")
+	check(main.hud._hand_titles[0].text == "Чёрные" and main.hud._hand_titles[1].text == "Белые — перчатки",
+		"HUD keeps participant panels in place and shows their new colors")
+	await click_gui(piece_screen(sq("e2")))
+	await click_gui(square_screen(sq("e4")))
+	check(main.busy and main.active_glove == main.glove_left and not main.glove_left.idle,
+		"opponent moves white with the glove on the correct side of the flipped board")
+	await wait_animation()
+	main.toggle_hand()
+	check(main.hud.open_hand == B and main.hud.visible_card_faces()[0].kind == R,
+		"only the player's retained black hand opens on their turn")
+	await click_gui(piece_screen(sq("e7")))
+	await click_gui(square_screen(sq("e5")))
+	check(main.busy and main.glove_left.idle and main.glove_right.idle,
+		"the player's move with black leaves both gloves idle")
+	await wait_animation()
+	check(layout_matches(), "round 2's displayed position matches the game")
 
 
 func test_next_round_restores_table() -> void:
@@ -238,7 +258,7 @@ func test_match_over_at_two_all() -> void:
 	check(main.hud.match_line().contains("раунд 5") and main.hud.match_line().contains("2 : 2"), "2:2 shown")
 	await fool_mate_clicks()
 	check(ms().phase == PH.MATCH_OVER and ms().score == [2, 3] and ms().match_winner == B, "decisive mate at 2:2 ends the match")
-	check(overlay_text().contains("Победа перчаток") and overlay_text().contains("Белые 2 : 3 Перчатки"), "winner and final score shown")
+	check(overlay_text().contains("Победа перчаток") and overlay_text().contains("Игрок 2 : 3 Перчатки"), "winner and final score shown")
 	var nm := button("NewMatchButton")
 	check(nm != null and nm.is_visible_in_tree(), "New match button shown")
 	check(main.overlay.keep_buttons.is_empty() and button("ContinueButton") == null, "no card choice after the match")
@@ -260,7 +280,7 @@ func test_draw_at_two_all_in_scene() -> void:
 	await play_clicks("g6f7")
 	check(main.game.result == ChessGame.Result.STALEMATE and ms().phase == PH.ROUND_RESULT, "stalemate at 2:2 ends the round")
 	check(ms().score == [2, 2] and ms().match_winner == -1, "draw at 2:2 keeps 2:2")
-	check(overlay_text().contains("Ничья") and overlay_text().contains("Белые 2 : 2 Перчатки"), "draw and score shown")
+	check(overlay_text().contains("Ничья") and overlay_text().contains("Игрок 2 : 2 Перчатки"), "draw and score shown")
 	main.continue_after_result()
 	main.confirm_handoff()
 	check(main.overlay.redraw_button != null and main.overlay.keep_buttons.is_empty(), "empty hand: only the draw-3 option")
@@ -269,6 +289,7 @@ func test_draw_at_two_all_in_scene() -> void:
 	main._unhandled_input(_key(KEY_ENTER))
 	await frames(2)
 	check(ms().round_number == 6 and ms().score == [2, 2] and main.game.hand(W).size() == 3 and main.game.hand(B).size() == 3, "round 6 at 2:2 with 3 new cards each")
+	check(main.board.view_from_black and main.hud.player_color == B, "a drawn round also swaps colors")
 
 
 func test_test_positions_are_separate() -> void:

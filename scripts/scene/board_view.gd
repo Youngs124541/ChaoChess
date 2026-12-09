@@ -1,10 +1,9 @@
 class_name BoardView
 extends Node3D
 ## Доска: клетки, рамка, подписи, подсветка, фигуры и выбор клетки лучом.
-## Клетка (x, y) = (вертикаль, горизонталь); центр доски в начале координат,
-## горизонталь 1 ближе к камере (+Z). Ширина меняется картами хаоса: доска
-## всегда центрирована, поэтому клетка с тем же устойчивым именем остаётся
-## на том же месте стола (мировая X = устойчивая вертикаль − 3.5).
+## Клетка (x, y) = (вертикаль, горизонталь). Доска центрирована, а ближняя
+## горизонталь зависит от цвета игрока. При изменении ширины в течение
+## раунда сохранившиеся клетки остаются на тех же местах.
 
 const SQUARE := 1.0
 const TOP_Y := 0.1  # высота поверхности клеток
@@ -16,6 +15,7 @@ enum Mark { NONE, SELECTED, MOVE, CAPTURE, LAST_WHITE, LAST_BLACK, CHECK, PREVIE
 	HAMMER_OFFER, HAMMER_TARGET, FROZEN }
 
 var files := 8
+var view_from_black := false
 var ranks := 8
 var pieces := {}  # Vector2i -> Node3D
 
@@ -92,10 +92,12 @@ func build(p_files: int, p_ranks: int, p_letters: PackedStringArray = PackedStri
 			_dots[s] = dot
 
 	# Подписи a–h и 1–8 на рамке.
+	var near_rank := ranks - 1 if view_from_black else 0
+	var left_file := files - 1 if view_from_black else 0
 	for x in files:
-		_label(letters[x] if x < letters.size() else char(97 + x), square_to_world(Vector2i(x, 0)) + Vector3(0, 0.09, 0.6))
+		_label(letters[x] if x < letters.size() else char(97 + x), square_to_world(Vector2i(x, near_rank)) + Vector3(0, 0.09, 0.6))
 	for y in ranks:
-		_label(str(y + 1), square_to_world(Vector2i(0, y)) + Vector3(-0.6, 0.09, 0))
+		_label(str(y + 1), square_to_world(Vector2i(left_file, y)) + Vector3(-0.6, 0.09, 0))
 
 	_pieces_root = Node3D.new()
 	_pieces_root.name = "Pieces"
@@ -125,7 +127,7 @@ func show_ghost_columns(xs: Array) -> void:
 		g.name = "Ghost%d" % x
 		g.mesh = mesh
 		g.material_override = mat
-		g.position = Vector3((x - (files - 1) / 2.0) * SQUARE, TOP_Y + 0.01, 0)
+		g.position = Vector3(square_to_world(Vector2i(x, 0)).x, TOP_Y + 0.01, 0)
 		add_child(g)
 		var cross := Label3D.new()
 		cross.text = "×"
@@ -162,10 +164,14 @@ func _label(text: String, pos: Vector3) -> void:
 
 
 func square_to_world(s: Vector2i) -> Vector3:
-	return Vector3((s.x - (files - 1) / 2.0) * SQUARE, TOP_Y, ((ranks - 1) / 2.0 - s.y) * SQUARE)
+	var facing := -1.0 if view_from_black else 1.0
+	return Vector3((s.x - (files - 1) / 2.0) * SQUARE * facing, TOP_Y,
+		((ranks - 1) / 2.0 - s.y) * SQUARE * facing)
 
 
 func world_to_square(p: Vector3) -> Vector2i:
+	if view_from_black:
+		p = Vector3(-p.x, p.y, -p.z)
 	var x := floori(p.x / SQUARE + files / 2.0)
 	var y := floori(ranks / 2.0 - p.z / SQUARE)
 	if x < 0 or y < 0 or x >= files or y >= ranks:
@@ -293,9 +299,7 @@ func sync_from(game: ChessGame) -> void:
 		for x in game.width:
 			var p := game.piece_at(Vector2i(x, y))
 			if p != ChessGame.EMPTY:
-				var node := PieceFactory.create(p)
-				node.position = square_to_world(Vector2i(x, y))
-				_pieces_root.add_child(node)
+				var node := spawn_loose(p, square_to_world(Vector2i(x, y)))
 				pieces[Vector2i(x, y)] = node
 
 
@@ -363,6 +367,8 @@ func piece_node(s: Vector2i) -> Node3D:
 ## Создаёт фигуру вне словаря (для превращения во время анимации).
 func spawn_loose(piece: int, at: Vector3) -> Node3D:
 	var node := PieceFactory.create(piece)
+	if view_from_black:
+		node.rotation.y = PI
 	node.position = at
 	_pieces_root.add_child(node)
 	return node

@@ -5,15 +5,16 @@ extends RefCounted
 ## номер раунда, руки для следующей раздачи и выбор игроков между раундами.
 ##
 ## Переходы:
-##   PLAYING ──record_result()──▶ ROUND_RESULT ──begin_handoff()──▶ HANDOFF(белые)
-##   HANDOFF ──confirm_ready()──▶ CHOOSING ──choose_*()──▶ HANDOFF(чёрные) ──▶ CHOOSING
-##   CHOOSING(чёрные) ──choose_*()──▶ добор обоим ──▶ PLAYING (следующий раунд)
+##   PLAYING ──record_result()──▶ ROUND_RESULT ──begin_handoff()──▶ HANDOFF(игрок)
+##   HANDOFF ──confirm_ready()──▶ CHOOSING ──choose_*()──▶ HANDOFF(соперник) ──▶ CHOOSING
+##   CHOOSING(соперник) ──choose_*()──▶ добор обоим ──▶ PLAYING (следующий раунд)
 ##   PLAYING ──record_result() с третьим очком──▶ MATCH_OVER ──new_match()──▶ PLAYING
 ## Каждый метод проверяет фазу, поэтому повторный вызов ничего не меняет.
 
 enum Phase { PLAYING, ROUND_RESULT, HANDOFF, CHOOSING, MATCH_OVER }
 ## Что игрок делает с остатком руки.
 enum Choice { NONE, KEEP_ONE, REDRAW_ALL }
+enum Participant { PLAYER, OPPONENT }
 
 const TARGET_SCORE := 3
 ## Сколько карт добирает игрок, оставивший одну карту.
@@ -28,23 +29,23 @@ const PHASE_NAMES := {
 }
 
 var phase: int = Phase.PLAYING
-## Очки [белые, чёрные].
+## Очки [игрок, соперник] независимо от цветов.
 var score := [0, 0]
 ## Номер текущего раунда, с 1.
 var round_number := 1
-## Победитель матча (WHITE/BLACK) или -1.
+## Победитель матча (Participant) или -1.
 var match_winner := -1
 ## Итог последнего завершённого раунда: {"result", "winner", "round"} или пусто.
 var last_result := {}
-## Виды карт, с которыми начинается текущий раунд: [белые, чёрные].
+## Виды карт, с которыми начинается текущий раунд: [игрок, соперник].
 var round_hands := [[], []]
-## Остаток руки после раунда: [белые, чёрные], элементы {"id", "kind"} —
+## Остаток руки после раунда: [игрок, соперник], элементы {"id", "kind"} —
 ## копия руки из партии, поэтому сыгранных и сожжённых карт в нём нет.
 var leftover := [[], []]
-## Выбор между раундами: [белые, чёрные], каждый {"choice", "keep_id", "keep_kind"}.
+## Выбор между раундами по участникам, каждый {"choice", "keep_id", "keep_kind"}.
 var choices := [{}, {}]
 ## Кто сейчас выбирает (или кому передают управление).
-var chooser := ChessGame.WHITE
+var chooser := Participant.PLAYER
 ## Сколько очков начислено за весь матч — для проверки «ровно одно за раунд».
 var points_awarded := 0
 
@@ -86,9 +87,18 @@ func new_match(first_hands: Array = []) -> void:
 
 
 ## Отладка и сценарии: начать с заданного счёта (например, 2:2).
-func set_score(white: int, black: int) -> void:
-	score = [clampi(white, 0, TARGET_SCORE - 1), clampi(black, 0, TARGET_SCORE - 1)]
+func set_score(player: int, opponent: int) -> void:
+	score = [clampi(player, 0, TARGET_SCORE - 1), clampi(opponent, 0, TARGET_SCORE - 1)]
 	round_number = score[0] + score[1] + 1
+
+
+func color_for(participant: int, next_round := false) -> int:
+	var round_index := round_number if next_round else round_number - 1
+	return (round_index + participant) % 2
+
+
+func participant_for(color: int) -> int:
+	return Participant.PLAYER if color == color_for(Participant.PLAYER) else Participant.OPPONENT
 
 
 ## Готовит партию раунда: классическая позиция 8×8, руки раунда,
@@ -96,7 +106,8 @@ func set_score(white: int, black: int) -> void:
 ## История, права, отметки и счётчики — только этого раунда.
 func setup_round(game: ChaosGame) -> bool:
 	_round_game_id = game.get_instance_id()
-	return game.setup(ChessGame.START_FEN, round_hands[0], round_hands[1], ChaosGame.full_stock())
+	return game.setup(ChessGame.START_FEN, round_hands[participant_for(ChessGame.WHITE)],
+		round_hands[participant_for(ChessGame.BLACK)], ChaosGame.full_stock())
 
 
 func is_playing() -> bool:
@@ -120,14 +131,14 @@ func record_result(game: ChaosGame) -> bool:
 	_scored_round = round_number
 	var winner := -1
 	if game.result == ChessGame.Result.CHECKMATE:
-		winner = game.winner
+		winner = participant_for(game.winner)
 		score[winner] += 1
 		points_awarded += 1
 	last_result = {"result": game.result, "winner": winner, "round": round_number}
-	for c in [ChessGame.WHITE, ChessGame.BLACK]:
-		leftover[c] = []
-		for card in game.hand(c):
-			leftover[c].append({"id": card.id, "kind": card.kind})
+	for participant in [Participant.PLAYER, Participant.OPPONENT]:
+		leftover[participant] = []
+		for card in game.hand(color_for(participant)):
+			leftover[participant].append({"id": card.id, "kind": card.kind})
 	if winner >= 0 and score[winner] >= TARGET_SCORE:
 		match_winner = winner
 		phase = Phase.MATCH_OVER
@@ -136,12 +147,12 @@ func record_result(game: ChaosGame) -> bool:
 	return true
 
 
-## С экрана итога раунда — к передаче управления белым.
+## С экрана итога раунда — к передаче управления игроку.
 func begin_handoff() -> bool:
 	if phase != Phase.ROUND_RESULT:
 		return false
 	choices = [{}, {}]
-	chooser = ChessGame.WHITE
+	chooser = Participant.PLAYER
 	phase = Phase.HANDOFF
 	return true
 
@@ -156,14 +167,14 @@ func confirm_ready() -> bool:
 
 ## Рука, которую сейчас можно показать лицом (только выбирающему после
 ## подтверждения готовности), иначе пусто.
-func visible_hand(color: int) -> Array:
-	if phase == Phase.CHOOSING and chooser == color:
-		return leftover[color]
+func visible_hand(participant: int) -> Array:
+	if phase == Phase.CHOOSING and chooser == participant:
+		return leftover[participant]
 	return []
 
 
-func has_chosen(color: int) -> bool:
-	return not choices[color].is_empty()
+func has_chosen(participant: int) -> bool:
+	return not choices[participant].is_empty()
 
 
 ## Оставить одну карту из остатка (по id) и добрать две.
@@ -188,9 +199,8 @@ func choose_redraw() -> bool:
 
 
 func _after_choice() -> void:
-	if chooser == ChessGame.WHITE:
-		# Выбор белых скрыт: следующий экран — закрытая передача чёрным.
-		chooser = ChessGame.BLACK
+	if chooser == Participant.PLAYER:
+		chooser = Participant.OPPONENT
 		phase = Phase.HANDOFF
 		return
 	_deal_next_round()
@@ -200,7 +210,7 @@ func _after_choice() -> void:
 ## Пул и правила — как в раздаче этапа 2: виды равновероятны, повторы возможны.
 func _deal_next_round() -> void:
 	var next := [[], []]
-	for c in [ChessGame.WHITE, ChessGame.BLACK]:
+	for c in [Participant.PLAYER, Participant.OPPONENT]:
 		var ch: Dictionary = choices[c]
 		if ch.choice == Choice.KEEP_ONE:
 			next[c].append(ch.keep_kind)
@@ -218,7 +228,7 @@ func _deal_next_round() -> void:
 func _clear_choices() -> void:
 	choices = [{}, {}]
 	leftover = [[], []]
-	chooser = ChessGame.WHITE
+	chooser = Participant.PLAYER
 
 
 ## Перед уходом со сцены выбора (тестовые позиции): раскрытая рука снова
@@ -229,8 +239,8 @@ func conceal() -> void:
 
 
 static func color_name(color: int) -> String:
-	return "белые" if color == ChessGame.WHITE else "перчатки (чёрные)"
+	return "белые" if color == ChessGame.WHITE else "чёрные"
 
 
 func score_text() -> String:
-	return "Белые %d : %d Перчатки" % [score[0], score[1]]
+	return "Игрок %d : %d Перчатки" % [score[0], score[1]]

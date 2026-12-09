@@ -29,8 +29,8 @@ signal move_animation_finished
 @export var glove_grab_time := 0.08
 @export var carry_time := 0.40
 @export var glove_return_time := 0.30
-@export var white_move_time := 0.4
-## Сколько перчатка держит показанную карту чёрных.
+@export var player_move_time := 0.4
+## Сколько перчатка держит показанную карту соперника.
 @export var card_show_time := 0.55
 ## Сколько показывается предмет и длится удар «Молотка».
 @export var item_show_time := 0.45
@@ -76,7 +76,7 @@ var targets := {}  # Vector2i -> Array[ChessMove]
 var busy := false
 var pending_promotion: Array[ChessMove] = []
 var position_index := 0
-## Перчатка, которая делала последний ход чёрных (для тестов и отладки).
+## Перчатка, которая делала последний ход соперника (для тестов и отладки).
 var active_glove: Glove
 
 ## Матч до трёх матов и его экраны между раундами.
@@ -193,6 +193,8 @@ func _reset_view() -> void:
 ## Строит доску, фигуры и перчатки по текущей партии.
 func _show_game() -> void:
 	hud.result_enabled = sandbox
+	hud.player_color = ChessGame.WHITE if sandbox else match_state.color_for(ChaosMatch.Participant.PLAYER)
+	board.view_from_black = hud.player_color == ChessGame.BLACK
 	board.build_for(game)
 	for g in [glove_left, glove_right]:
 		g.idle = true
@@ -320,7 +322,7 @@ func _refresh_match_ui() -> void:
 	_refresh_hands()
 
 
-## «К выбору карт»: от итога раунда к закрытой передаче управления белым.
+## «К выбору карт»: от итога раунда к закрытой передаче управления игроку.
 func continue_after_result() -> bool:
 	if sandbox or overlay.is_confirm_open() or not match_state.begin_handoff():
 		return false
@@ -751,10 +753,10 @@ func _start_move_animation(m: ChessMove) -> void:
 	hud.update_status(game, busy)
 	_refresh_hands()
 	board.set_frozen_squares([])
-	if m.piece < 0:
+	if ChessGame.color_of(m.piece) != hud.player_color:
 		_animate_glove_move(m)
 	else:
-		_animate_white_move(m)
+		_animate_player_move(m)
 
 
 # --- Анимация -----------------------------------------------------------------------
@@ -770,14 +772,14 @@ static func _arc(a: Vector3, b: Vector3, k: float, lift: float) -> Vector3:
 	return a.lerp(b, k) + Vector3(0, sin(k * PI) * lift, 0)
 
 
-func _animate_white_move(m: ChessMove) -> void:
+func _animate_player_move(m: ChessMove) -> void:
 	var t := _new_tween()
 	if m.has_item():
 		_add_item_effect(t, null, m)
-	_add_slide(t, m.from, m.to, white_move_time, 0.5)
+	_add_slide(t, m.from, m.to, player_move_time, 0.5)
 	if m.is_castle():
-		_add_slide(t, m.rook_from, m.rook_to, white_move_time, 0.3, true)
-	_add_capture(t, m, white_move_time * 0.7)
+		_add_slide(t, m.rook_from, m.rook_to, player_move_time, 0.3, true)
+	_add_capture(t, m, player_move_time * 0.7)
 	if m.is_promotion():
 		t.tween_callback(_promote_visual.bind(m))
 		t.tween_interval(0.25)
@@ -828,7 +830,7 @@ func _promote_visual(m: ChessMove) -> void:
 
 
 func _pick_glove(from: Vector2i) -> Glove:
-	return glove_left if from.x < game.width / 2 else glove_right
+	return glove_left if board.square_to_world(from).x < 0.0 else glove_right
 
 
 ## Перчатка подлетает к фигуре, переносит её и возвращается на место.
@@ -866,7 +868,7 @@ func _add_card_show(t: Tween, glove: Glove, kind: int) -> void:
 	t.tween_callback(_remove_card_prop)
 
 
-## Предмет в действии. glove == null — ход белых: предмет появляется над
+## Предмет в действии. glove == null — ход игрока: предмет появляется над
 ## доской сам. Иначе перчатка поднимает его, показывает и применяет.
 ## «Молоток» бьёт по цели (на ней появляются ледяные кольца),
 ## «Пепельница» — рубашка карты в руке соперника рассыпается пеплом.

@@ -30,8 +30,10 @@ var _result_reason: Label
 var _promo_panel: PanelContainer
 var _promo_buttons: Array[Button] = []
 
-## Панели рук по цветам: [белые, чёрные].
+## Панели по участникам: [игрок, соперник].
+var player_color := ChessGame.WHITE
 var _hand_panels: Array[PanelContainer] = []
+var _hand_titles: Array[Label] = []
 var _hand_info: Array[Label] = []
 var _hand_alert: Array[Label] = []
 var _hand_scrolls: Array[ScrollContainer] = []
@@ -45,6 +47,7 @@ var _cancel_button: Button
 var open_hand := -1
 ## Панели запаса предметов: [белые, чёрные] (внизу по сторонам стола).
 var _item_panels: Array[PanelContainer] = []
+var _item_titles: Array[Label] = []
 var _item_rows: Array[VBoxContainer] = []
 ## false — итог раунда показывает экран матча (MatchOverlay), а не эта панель.
 var result_enabled := true
@@ -208,6 +211,7 @@ func _build_hand_panel(root: Control, color: int) -> void:
 	btn.pressed.connect(func(): hand_toggle_requested.emit())
 	col.add_child(btn)
 	_hand_panels.append(p)
+	_hand_titles.append(title)
 	_hand_info.append(info)
 	_hand_alert.append(alert)
 	_hand_scrolls.append(scroll)
@@ -250,6 +254,7 @@ func _build_item_panel(root: Control, color: int) -> void:
 	rows.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	col.add_child(rows)
 	_item_panels.append(p)
+	_item_titles.append(title)
 	_item_rows.append(rows)
 
 
@@ -258,8 +263,11 @@ func _build_item_panel(root: Control, color: int) -> void:
 ## selected_kind — предмет, выбранный для текущего действия (-1 — нет).
 func update_items(game: ChaosGame, input_ok: bool, lock := "", selected_kind := -1) -> void:
 	for color in [ChessGame.WHITE, ChessGame.BLACK]:
+		var seat := _seat(color)
 		var active: bool = game.side_to_move == color and not game.is_over()
-		var box := _item_rows[color]
+		_item_titles[seat].text = "Предметы перчаток" if color != player_color else (
+			"Предметы белых" if color == ChessGame.WHITE else "Предметы чёрных")
+		var box := _item_rows[seat]
 		for c in box.get_children():
 			box.remove_child(c)
 			c.queue_free()
@@ -280,13 +288,13 @@ func update_items(game: ChaosGame, input_ok: bool, lock := "", selected_kind := 
 			var row := ItemFace.make(kind, n, ok, reason, sel)
 			row.pressed.connect(func(k: int): item_chosen.emit(k))
 			box.add_child(row)
-		var sb: StyleBoxFlat = _item_panels[color].get_theme_stylebox("panel")
+		var sb: StyleBoxFlat = _item_panels[seat].get_theme_stylebox("panel")
 		sb.border_color = Color(0.95, 0.75, 0.35, 0.9) if active else Color(0.5, 0.42, 0.7, 0.45)
 
 
 func item_faces(color: int) -> Array[ItemFace]:
 	var out: Array[ItemFace] = []
-	for c in _item_rows[color].get_children():
+	for c in _item_rows[_seat(color)].get_children():
 		if c is ItemFace and not c.is_queued_for_deletion():
 			out.append(c)
 	return out
@@ -295,7 +303,7 @@ func item_faces(color: int) -> Array[ItemFace]:
 ## Эффект «Пепельницы»: рубашка карты в руке жертвы тлеет и рассыпается пеплом.
 ## Вид карты не показывается — только рубашка.
 func play_burn(color: int) -> void:
-	var box := _hand_cards[color]
+	var box := _hand_cards[_seat(color)]
 	var at := box.global_position + Vector2(0, box.size.y)
 	var back := CardFace.make(-1, -1, false, false, "", true)
 	back.name = "BurningCard"
@@ -398,10 +406,13 @@ func _build_action_panel(root: Control) -> void:
 func update_hands(game: ChaosGame, open_color: int, input_ok: bool) -> void:
 	open_hand = open_color
 	for color in [ChessGame.WHITE, ChessGame.BLACK]:
+		var seat := _seat(color)
+		var label := ChaosMatch.color_name(color).capitalize()
+		_hand_titles[seat].text = label if color == player_color else label + " — перчатки"
 		var active: bool = game.side_to_move == color and not game.is_over()
 		var n: int = game.hand(color).size()
-		_hand_info[color].text = "Карт: %d · активаций: %d из %d" % [n, game.activations_left(color), ChaosGame.MAX_ACTIVATIONS]
-		var sb: StyleBoxFlat = _hand_panels[color].get_theme_stylebox("panel")
+		_hand_info[seat].text = "Карт: %d · активаций: %d из %d" % [n, game.activations_left(color), ChaosGame.MAX_ACTIVATIONS]
+		var sb: StyleBoxFlat = _hand_panels[seat].get_theme_stylebox("panel")
 		sb.border_color = Color(0.95, 0.75, 0.35, 0.9) if active else Color(0.5, 0.42, 0.7, 0.45)
 		var alert := ""
 		if active and n > 0:
@@ -409,9 +420,9 @@ func update_hands(game: ChaosGame, open_color: int, input_ok: bool) -> void:
 				alert = "Шах! Карты недоступны: отвечайте обычным ходом"
 			elif game.activations_left(color) <= 0:
 				alert = "Обе активации израсходованы"
-		_hand_alert[color].text = alert
-		_hand_alert[color].visible = alert != ""
-		var box := _hand_cards[color]
+		_hand_alert[seat].text = alert
+		_hand_alert[seat].visible = alert != ""
+		var box := _hand_cards[seat]
 		for c in box.get_children():
 			box.remove_child(c)
 			c.queue_free()
@@ -428,12 +439,16 @@ func update_hands(game: ChaosGame, open_color: int, input_ok: bool) -> void:
 		if n == 0:
 			var empty := _make_label(box, 14, Color(0.6, 0.58, 0.7))
 			empty.text = "Рука пуста"
-		var scroll := _hand_scrolls[color]
+		var scroll := _hand_scrolls[seat]
 		scroll.custom_minimum_size.y = minf(box.get_combined_minimum_size().y, HAND_SCROLL_HEIGHT)
 		scroll.scroll_vertical = 0
-		var btn := _hand_buttons[color]
+		var btn := _hand_buttons[seat]
 		btn.visible = active and input_ok and n > 0
 		btn.text = "Скрыть карты (H)" if show_faces else "Показать мои карты (H)"
+
+
+func _seat(color: int) -> int:
+	return ChaosMatch.Participant.PLAYER if color == player_color else ChaosMatch.Participant.OPPONENT
 
 
 func show_action(text: String, can_confirm: bool) -> void:
@@ -486,12 +501,14 @@ func _box(bg: Color, border: Color) -> StyleBoxFlat:
 
 
 func update_status(game: ChessGame, busy: bool) -> void:
+	var color := 1 - game.side_to_move if busy else game.side_to_move
+	var turn := "Ход белых" if color == ChessGame.WHITE else "Ход чёрных"
 	if busy:
-		_turn_label.text = "Перчатка делает ход…" if game.side_to_move == ChessGame.WHITE else "Ход белых…"
+		_turn_label.text = "Перчатка делает ход…" if color != player_color else turn + "…"
 	elif game.is_over():
 		_turn_label.text = "Раунд окончен"
 	else:
-		_turn_label.text = "Ход белых" if game.side_to_move == ChessGame.WHITE else "Ход чёрных — перчатки"
+		_turn_label.text = turn if color == player_color else turn + " — перчатки"
 	var check := not busy and game.result != ChessGame.Result.CHECKMATE and not game.is_over() and game.is_in_check()
 	_check_label.text = "Шах!" if check else ""
 	_check_label.visible = check
@@ -531,8 +548,10 @@ func is_promotion_open() -> bool:
 	return _promo_panel.visible
 
 
-static func describe_move(m: ChessMove) -> String:
-	var who := "Белые" if m.piece > 0 else "Перчатка"
+func describe_move(m: ChessMove) -> String:
+	var color := ChessGame.color_of(m.piece)
+	var is_player := color == player_color
+	var who := ChaosMatch.color_name(color).capitalize() if is_player else "Перчатка"
 	var name: String = PIECE_NAMES[absi(m.piece)]
 	var from_n := m.from_name if m.from_name != "" else ChessMove.square_name(m.from)
 	var to_n := m.to_name if m.to_name != "" else ChessMove.square_name(m.to)
@@ -547,7 +566,7 @@ static func describe_move(m: ChessMove) -> String:
 	if m.is_promotion():
 		s += ", превращение в: %s" % PIECE_NAMES[m.promotion]
 	if m.has_item():
-		var verb_i := "использовали" if m.piece > 0 else "использовала"
+		var verb_i := "использовали" if is_player else "использовала"
 		if m.item_kind == ChaosGame.Item.HAMMER:
 			var whom: String = PIECE_NAMES.get(absi(m.item_target_piece), "фигура")
 			return "%s %s «Молоток» (скована фигура: %s %s), затем %s" % [who, verb_i, whom, m.item_target_name, s]
@@ -556,7 +575,7 @@ static func describe_move(m: ChessMove) -> String:
 	if not m.has_card():
 		return "%s: %s" % [who, s]
 	var card := "«%s»" % ChaosGame.CARD_NAMES[m.card_kind]
-	var verb := "сыграли" if m.piece > 0 else "сыграла"
+	var verb := "сыграли" if is_player else "сыграла"
 	if m.card_kind == ChaosGame.Card.ROOK_STEP:
 		return "%s %s %s: %s" % [who, verb, card, s]
 	return "%s %s %s: доска %d×8 → %d×8, затем %s" % [who, verb, card, m.width_before, m.width_after, s]
@@ -572,7 +591,7 @@ static func describe_frozen(game: ChessGame) -> String:
 	return "Под «Молотком»: %s %s не ходит в этот ход" % [PIECE_NAMES[absi(game.piece_at(f))], game.square_name(f)]
 
 
-static func describe_last_move(game: ChessGame) -> String:
+func describe_last_move(game: ChessGame) -> String:
 	return "" if game.history.is_empty() else describe_move(game.history[-1])
 
 
