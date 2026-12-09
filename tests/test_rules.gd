@@ -50,6 +50,7 @@ func run() -> void:
 	test_threefold()
 	test_fifty_move()
 	test_mate_before_draw_rules()
+	test_fen_validation()
 	test_reset()
 
 
@@ -247,6 +248,14 @@ func test_mate_before_draw_rules() -> void:
 	var g := game("6k1/5ppp/8/8/8/8/8/R5K1 w - - 99 80")
 	play(g, "a1a8")
 	check(g.result == ChessGame.Result.CHECKMATE and g.winner == ChessGame.WHITE, "mate beats fifty-move rule")
+
+
+func test_fen_validation() -> void:
+	var g := ChessGame.new()
+	check(not g.load_fen("4k3/8/8/8/8/8/8/4K3 x - - 0 1"), "reject bad side to move")
+	check(not g.load_fen("8/8/8/8/8/8/8/4K3 w - - 0 1"), "reject missing king")
+	check(g.load_fen("4k3/8/8/8/8/8/8/4K3 w KQkq z9 0 1") and g.castling_rights == 0 and g.ep_square == ChessMove.NO_SQUARE, "drop impossible rights and ep")
+	check(g.to_fen() == "4k3/8/8/8/8/8/8/4K3 w - - 0 1", "clean FEN after load")
 
 
 func test_reset() -> void:

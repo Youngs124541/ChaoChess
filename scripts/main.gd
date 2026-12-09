@@ -140,6 +140,10 @@ func _select(s: Vector2i) -> void:
 func _deselect() -> void:
 	if busy:
 		return
+	# Esc / ПКМ также отменяют выбор фигуры превращения.
+	if hud.is_promotion_open():
+		hud.show_promotion(false)
+		pending_promotion.clear()
 	_clear_selection()
 	_refresh_marks()
 

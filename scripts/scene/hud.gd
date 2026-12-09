@@ -121,10 +121,10 @@ func _box(bg: Color, border: Color) -> StyleBoxFlat:
 
 
 func update_status(game: ChessGame, busy: bool) -> void:
-	if game.is_over():
-		_turn_label.text = "Раунд окончен"
-	elif busy:
+	if busy:
 		_turn_label.text = "Перчатка делает ход…" if game.side_to_move == ChessGame.WHITE else "Ход белых…"
+	elif game.is_over():
+		_turn_label.text = "Раунд окончен"
 	else:
 		_turn_label.text = "Ход белых" if game.side_to_move == ChessGame.WHITE else "Ход чёрных — перчатки"
 	var check := not busy and game.result != ChessGame.Result.CHECKMATE and not game.is_over() and game.is_in_check()

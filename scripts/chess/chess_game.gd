@@ -91,15 +91,31 @@ func load_fen(fen: String) -> bool:
 			file += 1
 		if file != width:
 			return false
+	if parts[1] != "w" and parts[1] != "b":
+		return false
+	if new_board.count(KING) != 1 or new_board.count(-KING) != 1:
+		return false
 	board = new_board
 	side_to_move = WHITE if parts[1] == "w" else BLACK
 	castling_rights = 0
 	if parts[2] != "-":
 		for ch in parts[2]:
 			castling_rights |= {"K": CASTLE_WK, "Q": CASTLE_WQ, "k": CASTLE_BK, "q": CASTLE_BQ}.get(ch, 0)
+	# Права без короля/ладьи на исходных полях отбрасываются.
+	if piece_at(Vector2i(4, 0)) != KING:
+		castling_rights &= ~(CASTLE_WK | CASTLE_WQ)
+	if piece_at(Vector2i(4, height - 1)) != -KING:
+		castling_rights &= ~(CASTLE_BK | CASTLE_BQ)
+	if piece_at(Vector2i(width - 1, 0)) != ROOK: castling_rights &= ~CASTLE_WK
+	if piece_at(Vector2i(0, 0)) != ROOK: castling_rights &= ~CASTLE_WQ
+	if piece_at(Vector2i(width - 1, height - 1)) != -ROOK: castling_rights &= ~CASTLE_BK
+	if piece_at(Vector2i(0, height - 1)) != -ROOK: castling_rights &= ~CASTLE_BQ
 	ep_square = ChessMove.NO_SQUARE
 	if parts[3] != "-" and parts[3].length() == 2:
-		ep_square = Vector2i(parts[3].unicode_at(0) - 97, parts[3].substr(1).to_int() - 1)
+		var ep := Vector2i(parts[3].unicode_at(0) - 97, parts[3].substr(1).to_int() - 1)
+		# Поле прохода допустимо только на 3-й/6-й горизонтали.
+		if in_bounds(ep) and ep.y == (height - 3 if side_to_move == WHITE else 2):
+			ep_square = ep
 	halfmove_clock = parts[4].to_int() if parts.size() > 4 else 0
 	fullmove_number = parts[5].to_int() if parts.size() > 5 else 1
 	history.clear()

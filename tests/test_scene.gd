@@ -228,6 +228,12 @@ func test_promotion_choice() -> void:
 	check(main.hud.is_promotion_open() and not main.busy, "promotion dialog opens")
 	click_piece(sq("h2"))
 	check(main.selected == sq("a7") and main.game.history.is_empty(), "board locked while choosing")
+	main._unhandled_input(_key(KEY_ESCAPE))
+	check(not main.hud.is_promotion_open() and main.pending_promotion.is_empty(), "Esc cancels promotion dialog")
+	main.hud.promotion_chosen.emit(ChessGame.QUEEN)
+	check(main.game.history.is_empty(), "stale promotion choice ignored")
+	click_piece(sq("a7"))
+	click_sq(sq("b8"))
 	main.hud.promotion_chosen.emit(ChessGame.KNIGHT)
 	check(not main.hud.is_promotion_open() and main.busy, "choice starts move")
 	await wait_animation()
@@ -269,7 +275,11 @@ func _key(k: Key) -> InputEventKey:
 
 func test_game_over_locks_input() -> void:
 	main.load_test_position(1)
-	await play_clicks("d8h4")
+	click_piece(sq("d8"))
+	click_sq(sq("h4"))
+	await frames(10)
+	check(main.hud._turn_label.text.begins_with("Перчатка") and not main.hud._result_panel.visible, "result hidden until animation ends")
+	await wait_animation()
 	check(main.game.result == ChessGame.Result.CHECKMATE, "mate by glove")
 	var panel: Control = main.hud._result_panel
 	check(panel.visible and main.hud._result_title.text.contains("перчаток"), "result panel shows winner")
