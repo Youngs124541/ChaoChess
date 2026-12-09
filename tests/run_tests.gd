@@ -4,7 +4,7 @@ extends SceneTree
 
 func _initialize() -> void:
 	var t0 := Time.get_ticks_msec()
-	var suites := [load("res://tests/test_rules.gd").new()]
+	var suites := [load("res://tests/test_rules.gd").new(), load("res://tests/test_chaos.gd").new()]
 	var scene_suite: String = "res://tests/test_scene.gd"
 	if FileAccess.file_exists(scene_suite) and not OS.get_cmdline_user_args().has("--rules-only"):
 		suites.append(load(scene_suite).new())

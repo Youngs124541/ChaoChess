@@ -6,9 +6,11 @@ extends RefCounted
 ## Координаты: Vector2i(вертикаль, горизонталь), (0, 0) = a1, белые внизу.
 ## Фигуры хранятся числом со знаком: белые > 0, чёрные < 0.
 ##
-## Размер доски задаётся width/height, но классическая расстановка,
-## рокировка (король на e-вертикали, ладьи в углах) и FEN рассчитаны
-## на 8×8. Что адаптировать для других размеров — см. docs/ARCHITECTURE.md.
+## Ширина доски меняется картами хаоса (6, 8 или 10 вертикалей, всегда
+## симметрично). Внутренний индекс вертикали x зависит от ширины, а
+## устойчивая вертикаль (stable) — нет: stable = x - file_shift().
+## Устойчивые вертикали -1..8 называются z, a..h, i. Рокировка привязана
+## к устойчивым исходным полям короля (e) и ладей (a, h).
 
 const EMPTY := 0
 const PAWN := 1
@@ -29,6 +31,14 @@ const CASTLE_BQ := 8
 enum Result { ONGOING, CHECKMATE, STALEMATE, DEAD_POSITION, THREEFOLD_REPETITION, FIFTY_MOVE_RULE }
 
 const START_FEN := "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+## Имена устойчивых вертикалей -1..8.
+const FILE_LETTERS := "zabcdefghi"
+const MIN_WIDTH := 6
+const MAX_WIDTH := 10
+## Устойчивые вертикали исходных полей рокировки.
+const KING_FILE := 4
+const ROOK_FILE_Q := 0
+const ROOK_FILE_K := 7
 const PROMOTION_CHOICES := [QUEEN, ROOK, BISHOP, KNIGHT]
 
 const KNIGHT_STEPS := [Vector2i(1, 2), Vector2i(2, 1), Vector2i(2, -1), Vector2i(1, -2),
@@ -74,27 +84,38 @@ func load_fen(fen: String) -> bool:
 	var rows := parts[0].split("/")
 	if rows.size() != height:
 		return false
+	# Ширина берётся из строк FEN (числа могут быть двузначными: «10»).
+	var new_width := _fen_row_width(rows[0])
+	if new_width < MIN_WIDTH or new_width > MAX_WIDTH or new_width % 2 != 0:
+		return false
 	var new_board := PackedInt32Array()
-	new_board.resize(width * height)
+	new_board.resize(new_width * height)
 	new_board.fill(EMPTY)
 	for r in rows.size():
 		var rank := height - 1 - r
 		var file := 0
-		for ch in rows[r]:
+		var digits := ""
+		for ch in rows[r] + " ":
 			if ch.is_valid_int():
-				file += ch.to_int()
+				digits += ch
 				continue
+			if digits != "":
+				file += digits.to_int()
+				digits = ""
+			if ch == " ":
+				break
 			var t := "pnbrqk".find(ch.to_lower()) + 1
-			if t == 0 or file >= width:
+			if t == 0 or file >= new_width:
 				return false
-			new_board[rank * width + file] = t if ch == ch.to_upper() else -t
+			new_board[rank * new_width + file] = t if ch == ch.to_upper() else -t
 			file += 1
-		if file != width:
+		if file != new_width:
 			return false
 	if parts[1] != "w" and parts[1] != "b":
 		return false
 	if new_board.count(KING) != 1 or new_board.count(-KING) != 1:
 		return false
+	width = new_width
 	board = new_board
 	side_to_move = WHITE if parts[1] == "w" else BLACK
 	castling_rights = 0
@@ -102,17 +123,17 @@ func load_fen(fen: String) -> bool:
 		for ch in parts[2]:
 			castling_rights |= {"K": CASTLE_WK, "Q": CASTLE_WQ, "k": CASTLE_BK, "q": CASTLE_BQ}.get(ch, 0)
 	# Права без короля/ладьи на исходных полях отбрасываются.
-	if piece_at(Vector2i(4, 0)) != KING:
+	if piece_at(castle_square(KING_FILE, WHITE)) != KING:
 		castling_rights &= ~(CASTLE_WK | CASTLE_WQ)
-	if piece_at(Vector2i(4, height - 1)) != -KING:
+	if piece_at(castle_square(KING_FILE, BLACK)) != -KING:
 		castling_rights &= ~(CASTLE_BK | CASTLE_BQ)
-	if piece_at(Vector2i(width - 1, 0)) != ROOK: castling_rights &= ~CASTLE_WK
-	if piece_at(Vector2i(0, 0)) != ROOK: castling_rights &= ~CASTLE_WQ
-	if piece_at(Vector2i(width - 1, height - 1)) != -ROOK: castling_rights &= ~CASTLE_BK
-	if piece_at(Vector2i(0, height - 1)) != -ROOK: castling_rights &= ~CASTLE_BQ
+	if piece_at(castle_square(ROOK_FILE_K, WHITE)) != ROOK: castling_rights &= ~CASTLE_WK
+	if piece_at(castle_square(ROOK_FILE_Q, WHITE)) != ROOK: castling_rights &= ~CASTLE_WQ
+	if piece_at(castle_square(ROOK_FILE_K, BLACK)) != -ROOK: castling_rights &= ~CASTLE_BK
+	if piece_at(castle_square(ROOK_FILE_Q, BLACK)) != -ROOK: castling_rights &= ~CASTLE_BQ
 	ep_square = ChessMove.NO_SQUARE
 	if parts[3] != "-" and parts[3].length() == 2:
-		var ep := Vector2i(parts[3].unicode_at(0) - 97, parts[3].substr(1).to_int() - 1)
+		var ep := square_from_name(parts[3])
 		# Поле прохода допустимо только на 3-й/6-й горизонтали.
 		if in_bounds(ep) and ep.y == (height - 3 if side_to_move == WHITE else 2):
 			ep_square = ep
@@ -124,6 +145,21 @@ func load_fen(fen: String) -> bool:
 	winner = -1
 	_after_position_changed()
 	return true
+
+
+static func _fen_row_width(row: String) -> int:
+	var n := 0
+	var digits := ""
+	for ch in row + " ":
+		if ch.is_valid_int():
+			digits += ch
+			continue
+		if digits != "":
+			n += digits.to_int()
+			digits = ""
+		if ch != " ":
+			n += 1
+	return n
 
 
 func to_fen() -> String:
@@ -150,12 +186,82 @@ func to_fen() -> String:
 	if castling_rights & CASTLE_BK: cr += "k"
 	if castling_rights & CASTLE_BQ: cr += "q"
 	return "%s %s %s %s %d %d" % ["/".join(rows), "w" if side_to_move == WHITE else "b",
-		cr if cr != "" else "-", ChessMove.square_name(ep_square) if ep_square != ChessMove.NO_SQUARE else "-",
+		cr if cr != "" else "-", square_name(ep_square) if ep_square != ChessMove.NO_SQUARE else "-",
 		halfmove_clock, fullmove_number]
 
 
 func is_over() -> bool:
 	return result != Result.ONGOING
+
+
+## Сдвиг внутренних индексов относительно устойчивых вертикалей.
+func file_shift() -> int:
+	return (width - 8) / 2
+
+
+func to_stable(sq: Vector2i) -> Vector2i:
+	return Vector2i(sq.x - file_shift(), sq.y)
+
+
+func from_stable(stable: Vector2i) -> Vector2i:
+	return Vector2i(stable.x + file_shift(), stable.y)
+
+
+## Исходное поле рокировки (устойчивая вертикаль) во внутренних координатах.
+func castle_square(stable_file: int, color: int) -> Vector2i:
+	return Vector2i(stable_file + file_shift(), 0 if color == WHITE else height - 1)
+
+
+## Буква внутренней вертикали x: z, a..h, i.
+func file_letter(x: int) -> String:
+	var i := x - file_shift() + 1
+	return FILE_LETTERS[i] if i >= 0 and i < FILE_LETTERS.length() else "?"
+
+
+## Устойчивое имя клетки для игрока и истории: «a1» остаётся «a1» при любой ширине.
+func square_name(sq: Vector2i) -> String:
+	if sq == ChessMove.NO_SQUARE:
+		return "-"
+	return "%s%d" % [file_letter(sq.x), sq.y + 1]
+
+
+## Обратное к square_name; NO_SQUARE, если клетки нет на текущей доске.
+func square_from_name(n: String) -> Vector2i:
+	if n.length() < 2:
+		return ChessMove.NO_SQUARE
+	var stable := FILE_LETTERS.find(n[0]) - 1
+	if stable < -1:
+		return ChessMove.NO_SQUARE
+	var s := Vector2i(stable + file_shift(), n.substr(1).to_int() - 1)
+	return s if in_bounds(s) else ChessMove.NO_SQUARE
+
+
+## Перевод клетки из системы координат доски ширины from_width в текущую.
+func remap_square(sq: Vector2i, from_width: int) -> Vector2i:
+	if sq == ChessMove.NO_SQUARE:
+		return sq
+	return Vector2i(sq.x + (width - from_width) / 2, sq.y)
+
+
+## Меняет ширину доски симметрично: фигуры остаются на своих устойчивых
+## клетках. Удаляемые вертикали должны быть пусты (проверяет вызывающий).
+## Не пересчитывает ходы и не учитывает позицию — это делает действие целиком.
+func _resize_board(new_width: int) -> void:
+	var delta := (new_width - width) / 2
+	var nb := PackedInt32Array()
+	nb.resize(new_width * height)
+	nb.fill(EMPTY)
+	for y in height:
+		for x in width:
+			var nx := x + delta
+			if nx >= 0 and nx < new_width:
+				nb[y * new_width + nx] = board[y * width + x]
+	if ep_square != ChessMove.NO_SQUARE:
+		ep_square = Vector2i(ep_square.x + delta, ep_square.y)
+		if ep_square.x < 0 or ep_square.x >= new_width:
+			ep_square = ChessMove.NO_SQUARE
+	width = new_width
+	board = nb
 
 
 func in_bounds(sq: Vector2i) -> bool:
@@ -215,9 +321,17 @@ func apply_move(move: ChessMove) -> bool:
 		if move == null:
 			return false
 	_make(move)
-	history.append(move)
+	_record(move)
 	_after_position_changed()
 	return true
+
+
+## Запись завершённого действия в историю (ровно одна запись за ход).
+func _record(move: ChessMove) -> void:
+	move.board_width = width
+	move.from_name = square_name(move.from)
+	move.to_name = square_name(move.to)
+	history.append(move)
 
 
 func is_in_check(color := -1) -> bool:
@@ -252,13 +366,18 @@ func position_key() -> String:
 	if ep_square != ChessMove.NO_SQUARE:
 		for m in _legal:
 			if m.flag == ChessMove.Flag.EN_PASSANT:
-				ep = ChessMove.square_name(ep_square)
+				ep = square_name(ep_square)
 				break
-	return "%s|%d|%d|%s" % [str(board), side_to_move, castling_rights, ep]
+	return "%d|%s|%d|%d|%s%s" % [width, str(board), side_to_move, castling_rights, ep, _key_extra()]
+
+
+## Дополнение ключа позиции в подклассах (руки и активации карт).
+func _key_extra() -> String:
+	return ""
 
 
 func duplicate_game() -> ChessGame:
-	var g := ChessGame.new()
+	var g: ChessGame = get_script().new()
 	g.width = width
 	g.height = height
 	g.board = board.duplicate()
@@ -272,7 +391,13 @@ func duplicate_game() -> ChessGame:
 	g.history = history.duplicate()
 	g.position_counts = position_counts.duplicate()
 	g._legal = _legal.duplicate()
+	_copy_extra(g)
 	return g
+
+
+## Копирование полей подкласса в duplicate_game.
+func _copy_extra(_g: ChessGame) -> void:
+	pass
 
 
 ## Количество позиций на глубине depth (для проверки генератора ходов).
@@ -294,6 +419,7 @@ func perft(depth: int) -> int:
 
 func _clone_light() -> ChessGame:
 	var g := ChessGame.new()
+	g.width = width
 	g.board = board.duplicate()
 	g.side_to_move = side_to_move
 	g.castling_rights = castling_rights
@@ -316,9 +442,11 @@ func _evaluate_result() -> void:
 		if is_in_check(side_to_move):
 			result = Result.CHECKMATE
 			winner = 1 - side_to_move
-		else:
+		elif not _has_extra_action(side_to_move):
 			result = Result.STALEMATE
-	elif _is_dead_position():
+	if result != Result.ONGOING:
+		return
+	if _is_dead_position():
 		result = Result.DEAD_POSITION
 	elif position_counts.get(position_key(), 0) >= 3:
 		result = Result.THREEFOLD_REPETITION
@@ -337,7 +465,7 @@ func _is_dead_position() -> bool:
 			return _has_locked_pawn_position()
 		if t == ROOK or t == QUEEN:
 			return false
-		minors.append(Vector2i(t, ((i % width) + (i / width)) % 2))
+		minors.append(Vector2i(t, posmod((i % width) - file_shift() + (i / width), 2)))
 	if minors.size() <= 1:
 		return true
 	var shade := minors[0].y
@@ -364,7 +492,20 @@ func _has_locked_pawn_position() -> bool:
 		for dx in [-1, 1]:
 			if piece_at(ahead + Vector2i(dx, 0)) == -piece:
 				return false
+	if _wall_can_be_opened():
+		return false
 	return not _king_can_reach_enemy_pawn(WHITE) and not _king_can_reach_enemy_pawn(BLACK)
+
+
+## Есть ли у стороны полное действие помимо обычного хода (карты в подклассе).
+## Пока оно есть, отсутствие обычных ходов не пат.
+func _has_extra_action(_color: int) -> bool:
+	return false
+
+
+## Может ли что-то кроме ходов разрушить пешечную крепость (карта «Расширение»).
+func _wall_can_be_opened() -> bool:
+	return false
 
 
 func _king_can_reach_enemy_pawn(color: int) -> bool:
@@ -408,10 +549,10 @@ func _make(m: ChessMove) -> void:
 	if absi(m.piece) == KING:
 		castling_rights &= ~(CASTLE_WK | CASTLE_WQ) if m.piece > 0 else ~(CASTLE_BK | CASTLE_BQ)
 	for sq in [m.from, m.to]:
-		if sq == Vector2i(0, 0): castling_rights &= ~CASTLE_WQ
-		elif sq == Vector2i(w - 1, 0): castling_rights &= ~CASTLE_WK
-		elif sq == Vector2i(0, height - 1): castling_rights &= ~CASTLE_BQ
-		elif sq == Vector2i(w - 1, height - 1): castling_rights &= ~CASTLE_BK
+		if sq == castle_square(ROOK_FILE_Q, WHITE): castling_rights &= ~CASTLE_WQ
+		elif sq == castle_square(ROOK_FILE_K, WHITE): castling_rights &= ~CASTLE_WK
+		elif sq == castle_square(ROOK_FILE_Q, BLACK): castling_rights &= ~CASTLE_BQ
+		elif sq == castle_square(ROOK_FILE_K, BLACK): castling_rights &= ~CASTLE_BK
 
 	ep_square = ChessMove.NO_SQUARE
 	if m.flag == ChessMove.Flag.DOUBLE_PUSH:
@@ -543,20 +684,22 @@ func _add_pawn_move(m: ChessMove, last_rank: int, out: Array[ChessMove]) -> void
 
 
 func _castle_moves(from: Vector2i, p: int, us: int, out: Array[ChessMove]) -> void:
-	var rank := 0 if us == WHITE else height - 1
-	if from != Vector2i(4, rank):
+	if from != castle_square(KING_FILE, us):
 		return
+	var rank := from.y
 	var them := 1 - us
 	var rook := ROOK if us == WHITE else -ROOK
 	var king_flag := CASTLE_WK if us == WHITE else CASTLE_BK
 	var queen_flag := CASTLE_WQ if us == WHITE else CASTLE_BQ
-	var can_k := castling_rights & king_flag and piece_at(Vector2i(width - 1, rank)) == rook
-	var can_q := castling_rights & queen_flag and piece_at(Vector2i(0, rank)) == rook
+	var rook_k := castle_square(ROOK_FILE_K, us)
+	var rook_q := castle_square(ROOK_FILE_Q, us)
+	var can_k := castling_rights & king_flag and piece_at(rook_k) == rook
+	var can_q := castling_rights & queen_flag and piece_at(rook_q) == rook
 	if not (can_k or can_q) or _attacked(board, from, them):
 		return
 	if can_k:
 		var ok := true
-		for x in range(from.x + 1, width - 1):
+		for x in range(from.x + 1, rook_k.x):
 			if piece_at(Vector2i(x, rank)) != EMPTY:
 				ok = false
 		# Король не может проходить через атакованное поле или вставать на него.
@@ -566,12 +709,12 @@ func _castle_moves(from: Vector2i, p: int, us: int, out: Array[ChessMove]) -> vo
 		if ok:
 			var m := _new_move(from, Vector2i(from.x + 2, rank), p)
 			m.flag = ChessMove.Flag.CASTLE_KING
-			m.rook_from = Vector2i(width - 1, rank)
+			m.rook_from = rook_k
 			m.rook_to = Vector2i(from.x + 1, rank)
 			out.append(m)
 	if can_q:
 		var ok := true
-		for x in range(1, from.x):
+		for x in range(rook_q.x + 1, from.x):
 			if piece_at(Vector2i(x, rank)) != EMPTY:
 				ok = false
 		for x in [from.x - 1, from.x - 2]:
@@ -580,7 +723,7 @@ func _castle_moves(from: Vector2i, p: int, us: int, out: Array[ChessMove]) -> vo
 		if ok:
 			var m := _new_move(from, Vector2i(from.x - 2, rank), p)
 			m.flag = ChessMove.Flag.CASTLE_QUEEN
-			m.rook_from = Vector2i(0, rank)
+			m.rook_from = rook_q
 			m.rook_to = Vector2i(from.x - 1, rank)
 			out.append(m)
 

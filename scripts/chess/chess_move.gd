@@ -3,7 +3,8 @@ extends RefCounted
 ## Один шахматный ход. Создаётся только генератором ходов ChessGame,
 ## поэтому все поля уже согласованы с позицией, в которой ход легален.
 
-enum Flag { NORMAL, DOUBLE_PUSH, EN_PASSANT, CASTLE_KING, CASTLE_QUEEN }
+## ROOK_STEP — диагональный шаг ладьи по карте «Косой шаг».
+enum Flag { NORMAL, DOUBLE_PUSH, EN_PASSANT, CASTLE_KING, CASTLE_QUEEN, ROOK_STEP }
 
 const NO_SQUARE := Vector2i(-1, -1)
 
@@ -22,6 +23,21 @@ var flag: int = Flag.NORMAL
 var rook_from: Vector2i = NO_SQUARE
 var rook_to: Vector2i = NO_SQUARE
 
+## Заполняется при записи в историю. from/to — внутренние координаты доски
+## той ширины, на которой ход сделан (board_width); имена — устойчивые.
+var board_width := 8
+var from_name := ""
+var to_name := ""
+## Карта хаоса, сыгранная в этом действии (ChaosGame.Card), -1 — без карты.
+var card_kind := -1
+var card_id := -1
+var width_before := 8
+var width_after := 8
+
+
+func has_card() -> bool:
+	return card_kind >= 0
+
 
 func is_capture() -> bool:
 	return captured != 0
@@ -35,6 +51,7 @@ func is_promotion() -> bool:
 	return promotion != 0
 
 
+## Имя клетки на доске 8×8. Для других ширин — ChessGame.square_name().
 static func square_name(sq: Vector2i) -> String:
 	return "%s%d" % [char(97 + sq.x), sq.y + 1]
 
