@@ -2,7 +2,9 @@ class_name BoardView
 extends Node3D
 ## Доска: клетки, рамка, подписи, подсветка, фигуры и выбор клетки лучом.
 ## Клетка (x, y) = (вертикаль, горизонталь); центр доски в начале координат,
-## горизонталь 1 ближе к камере (+Z).
+## горизонталь 1 ближе к камере (+Z). Ширина меняется картами хаоса: доска
+## всегда центрирована, поэтому клетка с тем же устойчивым именем остаётся
+## на том же месте стола (мировая X = устойчивая вертикаль − 3.5).
 
 const SQUARE := 1.0
 const TOP_Y := 0.1  # высота поверхности клеток
@@ -10,7 +12,7 @@ const TOP_Y := 0.1  # высота поверхности клеток
 ## видимой части клетки за фигурой попадал в клетку, а не в фигуру.
 const PICK_RADIUS := 0.22
 
-enum Mark { NONE, SELECTED, MOVE, CAPTURE, LAST_WHITE, LAST_BLACK, CHECK }
+enum Mark { NONE, SELECTED, MOVE, CAPTURE, LAST_WHITE, LAST_BLACK, CHECK, PREVIEW_ADD, CANDIDATE, PENDING }
 
 var files := 8
 var ranks := 8
@@ -20,12 +22,19 @@ var _marks := {}  # Vector2i -> MeshInstance3D
 var _dots := {}   # Vector2i -> MeshInstance3D
 var _mark_mats := {}
 var _pieces_root: Node3D
+var _ghosts: Array[Node3D] = []
+## Буквы вертикалей текущей доски (z, a..h, i).
+var letters: PackedStringArray = []
 
 
-func build(p_files: int, p_ranks: int) -> void:
+## Строит доску. p_letters — подписи вертикалей (по умолчанию a, b, c...).
+func build(p_files: int, p_ranks: int, p_letters: PackedStringArray = PackedStringArray()) -> void:
 	files = p_files
 	ranks = p_ranks
+	letters = p_letters
+	_ghosts.clear()
 	for c in get_children():
+		remove_child(c)
 		c.queue_free()
 	_marks.clear()
 	_dots.clear()
@@ -83,13 +92,60 @@ func build(p_files: int, p_ranks: int) -> void:
 
 	# Подписи a–h и 1–8 на рамке.
 	for x in files:
-		_label(char(97 + x), square_to_world(Vector2i(x, 0)) + Vector3(0, 0.09, 0.6))
+		_label(letters[x] if x < letters.size() else char(97 + x), square_to_world(Vector2i(x, 0)) + Vector3(0, 0.09, 0.6))
 	for y in ranks:
 		_label(str(y + 1), square_to_world(Vector2i(0, y)) + Vector3(-0.6, 0.09, 0))
 
 	_pieces_root = Node3D.new()
 	_pieces_root.name = "Pieces"
 	add_child(_pieces_root)
+
+
+## Строит доску по партии (ширина и устойчивые буквы вертикалей).
+func build_for(game: ChessGame) -> void:
+	var l: PackedStringArray = []
+	for x in game.width:
+		l.append(game.file_letter(x))
+	build(game.width, game.height, l)
+
+
+## Полупрозрачные «исчезающие» вертикали за краем доски (просмотр «Сжатия»).
+## xs — индексы в координатах текущей доски (-1 и files).
+func show_ghost_columns(xs: Array) -> void:
+	clear_ghost_columns()
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(1.0, 0.25, 0.2, 0.38)
+	var mesh := BoxMesh.new()
+	mesh.size = Vector3(SQUARE * 0.94, 0.03, ranks * SQUARE - 0.06)
+	for x in xs:
+		var g := MeshInstance3D.new()
+		g.name = "Ghost%d" % x
+		g.mesh = mesh
+		g.material_override = mat
+		g.position = Vector3((x - (files - 1) / 2.0) * SQUARE, TOP_Y + 0.01, 0)
+		add_child(g)
+		var cross := Label3D.new()
+		cross.text = "×"
+		cross.font_size = 160
+		cross.pixel_size = 0.005
+		cross.modulate = Color(1, 0.5, 0.45)
+		cross.rotation.x = -PI / 2.0
+		cross.position = Vector3(0, 0.03, 0)
+		g.add_child(cross)
+		_ghosts.append(g)
+
+
+func clear_ghost_columns() -> void:
+	for g in _ghosts:
+		if is_instance_valid(g):
+			g.free()
+	_ghosts.clear()
+
+
+func ghost_count() -> int:
+	return _ghosts.size()
 
 
 func _label(text: String, pos: Vector3) -> void:
@@ -183,6 +239,9 @@ func _mark_material(kind: int) -> StandardMaterial3D:
 		Mark.LAST_WHITE: Color(1.0, 0.75, 0.35, 0.3),
 		Mark.LAST_BLACK: Color(0.7, 0.4, 1.0, 0.45),
 		Mark.CHECK: Color(1.0, 0.1, 0.1, 0.6),
+		Mark.PREVIEW_ADD: Color(0.3, 1.0, 0.95, 0.28),
+		Mark.CANDIDATE: Color(1.0, 0.8, 0.3, 0.35),
+		Mark.PENDING: Color(0.3, 1.0, 0.95, 0.7),
 	}.get(kind, Color.WHITE)
 	_mark_mats[kind] = m
 	return m
@@ -192,6 +251,17 @@ func clear_marks() -> void:
 	for s in _marks:
 		_marks[s].visible = false
 		_dots[s].visible = false
+
+
+func mark_of(s: Vector2i) -> int:
+	if _dots.has(s) and _dots[s].visible:
+		return Mark.MOVE
+	if not _marks.has(s) or not _marks[s].visible:
+		return Mark.NONE
+	for k in _mark_mats:
+		if _mark_mats[k] == _marks[s].material_override:
+			return k
+	return Mark.NONE
 
 
 func set_mark(s: Vector2i, kind: int) -> void:

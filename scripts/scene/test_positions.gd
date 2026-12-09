@@ -1,7 +1,9 @@
 class_name TestPositions
 extends RefCounted
 ## Позиции для ручной проверки редких правил (F2 в игре или --position=N).
-## Первая — обычная начальная расстановка.
+## Первая — обычная начальная расстановка со случайной раздачей карт.
+## Позиции этапа 1 играются с пустыми руками (результаты те же, что раньше);
+## позиции карт задают руки явно: "hands": [[белые], [чёрные]].
 
 const LIST := [
 	{"name": "Начальная расстановка", "fen": ChessGame.START_FEN, "hint": ""},
@@ -22,4 +24,13 @@ const LIST := [
 	{"name": "Мёртвая позиция", "fen": "4k3/8/8/8/8/8/3r4/4K3 w - - 0 1", "hint": "Король e1 бьёт d2 — ничья"},
 	{"name": "Троекратное повторение", "fen": "r3k3/8/8/8/8/8/8/4K1N1 w - - 0 1",
 		"hint": "Конь g1–f3, король e8–d8, конь f3–g1, король d8–e8, повторить дважды"},
+	{"name": "Карта «Расширение»", "fen": ChessGame.START_FEN,
+		"hands": [[ChaosGame.Card.EXPAND, ChaosGame.Card.SHRINK, ChaosGame.Card.ROOK_STEP], [ChaosGame.Card.EXPAND, ChaosGame.Card.EXPAND, ChaosGame.Card.SHRINK]],
+		"hint": "H → «Расширение» → ладья a1 → z1 → Enter. Доска станет 10×8"},
+	{"name": "Карта «Сжатие»", "fen": "1nbqkbn1/1pppppp1/8/8/8/8/1PPPPPP1/1NBQKBN1 w - - 0 1",
+		"hands": [[ChaosGame.Card.SHRINK, ChaosGame.Card.EXPAND, ChaosGame.Card.ROOK_STEP], [ChaosGame.Card.SHRINK, ChaosGame.Card.EXPAND, ChaosGame.Card.ROOK_STEP]],
+		"hint": "Края пусты. H → «Сжатие» → e2 → e4 → Enter. Доска станет 6×8"},
+	{"name": "«Косой шаг» перчатки с шахом", "fen": "4kr2/pp3ppp/8/8/8/8/PP3PPP/3RK3 b - - 0 1",
+		"hands": [[ChaosGame.Card.ROOK_STEP, ChaosGame.Card.EXPAND, ChaosGame.Card.SHRINK], [ChaosGame.Card.ROOK_STEP, ChaosGame.Card.ROOK_STEP, ChaosGame.Card.EXPAND]],
+		"hint": "Ход чёрных: H → «Косой шаг» → ладья f8 → e7 → Enter. Шах e1, карты белых закрыты до ответа"},
 ]

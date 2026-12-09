@@ -1,9 +1,15 @@
 class_name Hud
 extends CanvasLayer
-## Интерфейс раунда: чей ход, шах, последний ход, итог и выбор превращения.
+## Интерфейс раунда: чей ход, шах, последний ход, итог, выбор превращения,
+## руки карт хаоса (слева белые, справа чёрные) и панель подтверждения карты.
+## Лицевую сторону карт видит только владелец, открывший руку в свой ход.
 
 signal new_round_requested
 signal promotion_chosen(piece_type: int)
+signal hand_toggle_requested
+signal card_chosen(card_id: int)
+signal action_confirmed
+signal action_cancelled
 
 const PIECE_NAMES := {1: "пешка", 2: "конь", 3: "слон", 4: "ладья", 5: "ферзь", 6: "король"}
 
@@ -16,6 +22,19 @@ var _result_title: Label
 var _result_reason: Label
 var _promo_panel: PanelContainer
 var _promo_buttons: Array[Button] = []
+
+## Панели рук по цветам: [белые, чёрные].
+var _hand_panels: Array[PanelContainer] = []
+var _hand_info: Array[Label] = []
+var _hand_alert: Array[Label] = []
+var _hand_cards: Array[VBoxContainer] = []
+var _hand_buttons: Array[Button] = []
+var _action_panel: PanelContainer
+var _action_label: Label
+var _confirm_button: Button
+var _cancel_button: Button
+## Цвет, чья рука сейчас открыта лицом, или -1.
+var open_hand := -1
 
 
 func _ready() -> void:
@@ -95,6 +114,148 @@ func _ready() -> void:
 		_promo_buttons.append(b)
 	_promo_panel.visible = false
 
+	for color in [ChessGame.WHITE, ChessGame.BLACK]:
+		_build_hand_panel(root, color)
+	_build_action_panel(root)
+
+
+func _build_hand_panel(root: Control, color: int) -> void:
+	var p := PanelContainer.new()
+	p.name = "HandWhite" if color == ChessGame.WHITE else "HandBlack"
+	p.add_theme_stylebox_override("panel", _box(Color(0.06, 0.05, 0.1, 0.72), Color(0.5, 0.42, 0.7, 0.5)))
+	p.custom_minimum_size = Vector2(272, 0)
+	if color == ChessGame.WHITE:
+		p.set_anchors_preset(Control.PRESET_TOP_LEFT)
+		p.position = Vector2(10, 128)
+	else:
+		p.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+		p.position = Vector2(-282, 128)
+	root.add_child(p)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 6)
+	p.add_child(col)
+	var title := _make_label(col, 20, Color(1, 0.92, 0.75) if color == ChessGame.WHITE else Color(0.82, 0.7, 1.0))
+	title.text = "Белые" if color == ChessGame.WHITE else "Чёрные — перчатки"
+	var info := _make_label(col, 15, Color(0.85, 0.82, 0.95))
+	info.name = "Info"
+	var alert := _make_label(col, 14, Color(1, 0.45, 0.35))
+	alert.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	alert.custom_minimum_size = Vector2(236, 0)
+	var cards := VBoxContainer.new()
+	cards.name = "Cards"
+	cards.add_theme_constant_override("separation", 6)
+	col.add_child(cards)
+	var btn := Button.new()
+	btn.name = "ToggleHand"
+	btn.text = "Показать мои карты"
+	btn.add_theme_font_size_override("font_size", 17)
+	btn.custom_minimum_size = Vector2(236, 40)
+	btn.pressed.connect(func(): hand_toggle_requested.emit())
+	col.add_child(btn)
+	_hand_panels.append(p)
+	_hand_info.append(info)
+	_hand_alert.append(alert)
+	_hand_cards.append(cards)
+	_hand_buttons.append(btn)
+
+
+func _build_action_panel(root: Control) -> void:
+	_action_panel = PanelContainer.new()
+	_action_panel.name = "CardAction"
+	_action_panel.add_theme_stylebox_override("panel", _box(Color(0.05, 0.04, 0.1, 0.9), Color(0.45, 0.95, 0.9, 0.85)))
+	_action_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_action_panel.position = Vector2(-330, 132)
+	_action_panel.custom_minimum_size = Vector2(660, 0)
+	root.add_child(_action_panel)
+	var col := VBoxContainer.new()
+	col.alignment = BoxContainer.ALIGNMENT_CENTER
+	_action_panel.add_child(col)
+	_action_label = _make_label(col, 18, Color(0.85, 1, 0.97))
+	_action_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 16)
+	col.add_child(row)
+	_confirm_button = Button.new()
+	_confirm_button.name = "Confirm"
+	_confirm_button.text = "Подтвердить (Enter)"
+	_confirm_button.add_theme_font_size_override("font_size", 18)
+	_confirm_button.custom_minimum_size = Vector2(220, 40)
+	_confirm_button.pressed.connect(func(): action_confirmed.emit())
+	row.add_child(_confirm_button)
+	_cancel_button = Button.new()
+	_cancel_button.name = "Cancel"
+	_cancel_button.text = "Отмена (Esc)"
+	_cancel_button.add_theme_font_size_override("font_size", 18)
+	_cancel_button.custom_minimum_size = Vector2(180, 40)
+	_cancel_button.pressed.connect(func(): action_cancelled.emit())
+	row.add_child(_cancel_button)
+	_action_panel.visible = false
+
+
+## Перерисовывает обе руки. open_color — чья рука открыта лицом (-1 — ничья).
+## input_ok — можно ли сейчас выбирать карты (не идёт анимация, раунд не окончен).
+func update_hands(game: ChaosGame, open_color: int, input_ok: bool) -> void:
+	open_hand = open_color
+	for color in [ChessGame.WHITE, ChessGame.BLACK]:
+		var active: bool = game.side_to_move == color and not game.is_over()
+		var n: int = game.hand(color).size()
+		_hand_info[color].text = "Карт: %d · активаций: %d из %d" % [n, game.activations_left(color), ChaosGame.MAX_ACTIVATIONS]
+		var sb: StyleBoxFlat = _hand_panels[color].get_theme_stylebox("panel")
+		sb.border_color = Color(0.95, 0.75, 0.35, 0.9) if active else Color(0.5, 0.42, 0.7, 0.45)
+		var alert := ""
+		if active and n > 0:
+			if game.is_in_check(color):
+				alert = "Шах! Карты недоступны: отвечайте обычным ходом"
+			elif game.activations_left(color) <= 0:
+				alert = "Обе активации израсходованы"
+		_hand_alert[color].text = alert
+		_hand_alert[color].visible = alert != ""
+		var box := _hand_cards[color]
+		for c in box.get_children():
+			c.free()
+		var show_faces: bool = open_color == color and active
+		for c in game.hand(color):
+			var card: CardFace
+			if show_faces:
+				var st := game.card_status(c.id)
+				card = CardFace.make(c.id, c.kind, true, st.ok and input_ok, "Можно сыграть" if st.ok else ChaosGame.block_text(st))
+				card.pressed.connect(func(id: int): card_chosen.emit(id))
+			else:
+				card = CardFace.make(-1, -1, false, false, "", true)
+			box.add_child(card)
+		if n == 0:
+			var empty := _make_label(box, 14, Color(0.6, 0.58, 0.7))
+			empty.text = "Рука пуста"
+		var btn := _hand_buttons[color]
+		btn.visible = active and input_ok and n > 0
+		btn.text = "Скрыть карты (H)" if show_faces else "Показать мои карты (H)"
+
+
+func show_action(text: String, can_confirm: bool) -> void:
+	_action_panel.visible = true
+	_action_label.text = text
+	_confirm_button.disabled = not can_confirm
+
+
+func hide_action() -> void:
+	_action_panel.visible = false
+	_action_label.text = ""
+
+
+func is_action_open() -> bool:
+	return _action_panel.visible
+
+
+## Все видимые лицевые карты (для проверок скрытия руки).
+func visible_card_faces() -> Array[CardFace]:
+	var out: Array[CardFace] = []
+	for box in _hand_cards:
+		for c in box.get_children():
+			if c is CardFace and c.face_up and c.is_visible_in_tree():
+				out.append(c)
+	return out
+
 
 func _make_label(parent: Control, size: int, color: Color) -> Label:
 	var l := Label.new()
@@ -153,16 +314,25 @@ func is_promotion_open() -> bool:
 static func describe_move(m: ChessMove) -> String:
 	var who := "Белые" if m.piece > 0 else "Перчатка"
 	var name: String = PIECE_NAMES[absi(m.piece)]
-	var s := "%s: %s %s → %s" % [who, name, ChessMove.square_name(m.from), ChessMove.square_name(m.to)]
+	var from_n := m.from_name if m.from_name != "" else ChessMove.square_name(m.from)
+	var to_n := m.to_name if m.to_name != "" else ChessMove.square_name(m.to)
+	var s := "%s %s → %s" % [name, from_n, to_n]
 	match m.flag:
-		ChessMove.Flag.CASTLE_KING: s = "%s: короткая рокировка" % who
-		ChessMove.Flag.CASTLE_QUEEN: s = "%s: длинная рокировка" % who
+		ChessMove.Flag.CASTLE_KING: s = "короткая рокировка"
+		ChessMove.Flag.CASTLE_QUEEN: s = "длинная рокировка"
 		ChessMove.Flag.EN_PASSANT: s += ", взятие на проходе"
+		ChessMove.Flag.ROOK_STEP: s += " по диагонали"
 	if m.is_capture() and m.flag != ChessMove.Flag.EN_PASSANT:
 		s += ", бьёт: %s" % PIECE_NAMES[absi(m.captured)]
 	if m.is_promotion():
 		s += ", превращение в: %s" % PIECE_NAMES[m.promotion]
-	return s
+	if not m.has_card():
+		return "%s: %s" % [who, s]
+	var card := "«%s»" % ChaosGame.CARD_NAMES[m.card_kind]
+	var verb := "сыграли" if m.piece > 0 else "сыграла"
+	if m.card_kind == ChaosGame.Card.ROOK_STEP:
+		return "%s %s %s: %s" % [who, verb, card, s]
+	return "%s %s %s: доска %d×8 → %d×8, затем %s" % [who, verb, card, m.width_before, m.width_after, s]
 
 
 static func describe_last_move(game: ChessGame) -> String:

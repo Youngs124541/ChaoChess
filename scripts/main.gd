@@ -3,6 +3,13 @@ extends Node3D
 ## фигуры), две перчатки и HUD. Состояние партии меняется сразу при
 ## подтверждении хода; анимация лишь догоняет его, а в конце фигуры
 ## пересобираются по состоянию, поэтому расстановка всегда ему соответствует.
+##
+## Карты хаоса (этап 2): режимы NORMAL / RESIZE_PREVIEW / ROOK_STEP. В режиме
+## просмотра доска строится по копии партии ChaosGame.preview_resize(), игрок
+## выбирает ход и подтверждает его — только тогда карта и ход применяются к
+## партии одной записью. Отмена просто отбрасывает копию.
+
+enum Mode { NORMAL, RESIZE_PREVIEW, ROOK_STEP }
 
 signal move_animation_finished
 
@@ -12,6 +19,8 @@ signal move_animation_finished
 @export var carry_time := 0.40
 @export var glove_return_time := 0.30
 @export var white_move_time := 0.4
+## Сколько перчатка держит показанную карту чёрных.
+@export var card_show_time := 0.55
 @export var camera_position := Vector3(0, 10.0, 8.4)
 @export var camera_target := Vector3(0, 0, -1.0)
 
@@ -21,7 +30,20 @@ signal move_animation_finished
 @onready var glove_right: Glove = $GloveRight
 @onready var hud: Hud = $Hud
 
-var game := ChessGame.new()
+var game := ChaosGame.new()
+var mode := Mode.NORMAL
+## Карта, выбранная для текущего действия (-1 — нет).
+var card_id := -1
+## Копия партии с изменённой шириной в режиме RESIZE_PREVIEW.
+var preview: ChaosGame = null
+## Выбранный, но ещё не подтверждённый ход в режиме карты.
+var pending: ChessMove = null
+## Открыта ли лицом рука стороны, чья очередь.
+var hand_open := false
+## Карта, которую сейчас показывает перчатка.
+var card_prop: CardProp = null
+## Явные руки из командной строки (--hands=ESR/RRE), иначе пусто.
+var forced_hands: Array = []
 var selected := ChessMove.NO_SQUARE
 var targets := {}  # Vector2i -> Array[ChessMove]
 var busy := false
@@ -35,20 +57,44 @@ var _shot_path := ""
 var _shot_ms := -1
 var _shot_after_play := false
 var _play_queue: PackedStringArray = []
+var _deal_rng := RandomNumberGenerator.new()
+var _base_fov := 46.0
 
 
 func _ready() -> void:
 	camera.look_at_from_position(camera_position, camera_target)
+	_base_fov = camera.fov
+	get_viewport().size_changed.connect(_fit_camera)
+	_fit_camera()
 	board.build(game.width, game.height)
 	glove_left.set_rest(Vector3(-3.3, 1.25, -5.1), Vector3(0.3, 0.4, 0))
 	glove_right.set_rest(Vector3(3.3, 1.25, -5.1), Vector3(0.3, -0.4, 0))
 	hud.new_round_requested.connect(new_round)
 	hud.promotion_chosen.connect(_on_promotion_chosen)
+	hud.hand_toggle_requested.connect(toggle_hand)
+	hud.card_chosen.connect(choose_card)
+	hud.action_confirmed.connect(confirm_card_action)
+	hud.action_cancelled.connect(cancel_card_mode)
+	_deal_rng.randomize()
 	_parse_args()
 	new_round()
 	if not _play_queue.is_empty():
 		move_animation_finished.connect(_play_next_scripted)
 		_play_next_scripted.call_deferred()
+
+
+## Камера фиксирована, но на окнах уже 16:9 вертикальный угол растёт так,
+## чтобы горизонтальный обзор не сужался и доска 10×8 оставалась видна целиком.
+func _fit_camera() -> void:
+	var vp := get_viewport().get_visible_rect().size
+	if vp.y <= 0:
+		return
+	var aspect := vp.x / vp.y
+	var ref := 16.0 / 9.0
+	if aspect >= ref:
+		camera.fov = _base_fov
+	else:
+		camera.fov = rad_to_deg(2.0 * atan(tan(deg_to_rad(_base_fov) / 2.0) * ref / aspect))
 
 
 # --- Раунд ------------------------------------------------------------------------
@@ -59,8 +105,17 @@ func new_round() -> void:
 	busy = false
 	pending_promotion.clear()
 	hud.show_promotion(false)
+	_remove_card_prop()
+	mode = Mode.NORMAL
+	card_id = -1
+	preview = null
+	pending = null
+	hand_open = false
+	hud.hide_action()
 	var entry: Dictionary = TestPositions.LIST[position_index]
-	game.load_fen(entry.fen)
+	var hands := _round_hands(entry)
+	game.setup(entry.fen, hands[0], hands[1])
+	board.build_for(game)
 	for g in [glove_left, glove_right]:
 		g.idle = true
 		g.set_grip(0.0)
@@ -72,10 +127,22 @@ func new_round() -> void:
 	_clear_selection()
 	_refresh()
 	if position_index == 0:
-		hud.set_info("ЛКМ — выбрать фигуру и клетку   ПКМ / Esc — отмена   R — новый раунд   F2 — тестовые позиции")
+		hud.set_info("ЛКМ — фигура и клетка   H — мои карты   Enter — подтвердить карту   ПКМ / Esc — отмена   R — новый раунд   F2 — тестовые позиции")
 	else:
 		hud.set_info("Тестовая позиция %d/%d: %s. %s   (F2 — следующая, F1 — обычная партия, R — заново)" % [
 			position_index, TestPositions.LIST.size() - 1, entry.name, entry.hint])
+
+
+## Руки раунда: из командной строки, из тестовой позиции или случайная раздача
+## (только для обычной партии; старые тестовые позиции — с пустыми руками).
+func _round_hands(entry: Dictionary) -> Array:
+	if not forced_hands.is_empty():
+		return forced_hands
+	if entry.has("hands"):
+		return entry.hands
+	if position_index == 0:
+		return [ChaosGame.random_kinds(_deal_rng), ChaosGame.random_kinds(_deal_rng)]
+	return [[], []]
 
 
 func load_test_position(index: int) -> void:
@@ -92,6 +159,13 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_ESCAPE: _deselect()
 			KEY_F1: load_test_position(0)
 			KEY_F2: load_test_position(position_index + 1)
+			KEY_H, KEY_TAB: toggle_hand()
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE: confirm_card_action()
+			KEY_1, KEY_2, KEY_3:
+				var i: int = event.keycode - KEY_1
+				var h := game.hand(game.side_to_move)
+				if hand_open and i < h.size():
+					choose_card(h[i].id)
 	elif event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			click_screen(event.position)
@@ -111,8 +185,16 @@ func can_accept_input() -> bool:
 	return not busy and not game.is_over() and not hud.is_promotion_open()
 
 
+## Партия, по которой строится доска: копия просмотра или сама партия.
+func view_game() -> ChaosGame:
+	return preview if mode == Mode.RESIZE_PREVIEW and preview != null else game
+
+
 func click_square(s: Vector2i) -> void:
 	if not can_accept_input():
+		return
+	if mode != Mode.NORMAL:
+		_click_in_card_mode(s)
 		return
 	if s == ChessMove.NO_SQUARE:
 		_deselect()
@@ -127,23 +209,64 @@ func click_square(s: Vector2i) -> void:
 		_deselect()
 
 
+## Клик в режиме карты: выбор фигуры и клетки, повторный клик по выбранной
+## клетке подтверждает действие. Промах сбрасывает выбор, но не карту.
+func _click_in_card_mode(s: Vector2i) -> void:
+	if pending != null and s == pending.to:
+		confirm_card_action()
+		return
+	if s != ChessMove.NO_SQUARE and targets.has(s):
+		var moves: Array = targets[s]
+		if moves.size() > 1:
+			pending_promotion.assign(moves)
+			hud.show_promotion(true)
+			return
+		pending = moves[0]
+		_refresh_marks()
+		_update_action()
+		return
+	pending = null
+	var g := view_game()
+	var p := g.piece_at(s) if s != ChessMove.NO_SQUARE else ChessGame.EMPTY
+	var selectable := p != ChessGame.EMPTY and ChessGame.color_of(p) == g.side_to_move and s != selected
+	if mode == Mode.ROOK_STEP and selectable:
+		selectable = not game.rook_step_targets(s).is_empty()
+	if selectable:
+		_select(s)
+	else:
+		_clear_selection()
+		_refresh_marks()
+	_update_action()
+
+
 func _select(s: Vector2i) -> void:
 	selected = s
 	targets.clear()
-	for m in game.legal_moves_from(s):
+	pending = null
+	var moves: Array[ChessMove] = game.rook_step_targets(s) if mode == Mode.ROOK_STEP else view_game().legal_moves_from(s)
+	for m in moves:
 		if not targets.has(m.to):
 			targets[m.to] = []
 		targets[m.to].append(m)
 	_refresh_marks()
 
 
+## Esc / ПКМ: закрыть выбор превращения, иначе выйти из режима карты,
+## иначе снять выбор фигуры.
 func _deselect() -> void:
 	if busy:
 		return
-	# Esc / ПКМ также отменяют выбор фигуры превращения.
 	if hud.is_promotion_open():
 		hud.show_promotion(false)
 		pending_promotion.clear()
+		_clear_selection()
+		pending = null
+		_refresh_marks()
+		_update_action()
+		return
+	if mode != Mode.NORMAL:
+		cancel_card_mode()
+		return
 	_clear_selection()
 	_refresh_marks()
 
@@ -166,27 +289,116 @@ func _on_promotion_chosen(piece_type: int) -> void:
 		if m.promotion == piece_type:
 			hud.show_promotion(false)
 			pending_promotion.clear()
-			execute_move(m)
+			if mode == Mode.NORMAL:
+				execute_move(m)
+			else:
+				pending = m
+				_refresh_marks()
+				_update_action()
 			return
+
+
+# --- Карты хаоса ------------------------------------------------------------------------
+
+func toggle_hand() -> void:
+	if not can_accept_input() or mode != Mode.NORMAL:
+		return
+	hand_open = not hand_open
+	_refresh_hands()
+
+
+## Выбор карты из открытой руки: вход в просмотр размера или в «Косой шаг».
+func choose_card(id: int) -> bool:
+	if not can_accept_input() or mode != Mode.NORMAL or not hand_open:
+		return false
+	if not game.card_status(id).ok:
+		return false
+	var kind := game.card_kind(game.side_to_move, id)
+	_clear_selection()
+	pending = null
+	if kind == ChaosGame.Card.ROOK_STEP:
+		mode = Mode.ROOK_STEP
+	else:
+		preview = game.preview_resize(id)
+		if preview == null:
+			return false
+		mode = Mode.RESIZE_PREVIEW
+		board.build_for(preview)
+		board.sync_from(preview)
+		if kind == ChaosGame.Card.SHRINK:
+			board.show_ghost_columns([-1, preview.width])
+	card_id = id
+	hand_open = false
+	_refresh()
+	return true
+
+
+## Отмена до подтверждения: доска, рука и очередь возвращаются как были.
+func cancel_card_mode() -> void:
+	if busy or mode == Mode.NORMAL:
+		return
+	var rebuild := mode == Mode.RESIZE_PREVIEW
+	mode = Mode.NORMAL
+	card_id = -1
+	preview = null
+	pending = null
+	pending_promotion.clear()
+	hud.show_promotion(false)
+	_clear_selection()
+	if rebuild:
+		board.build_for(game)
+		board.sync_from(game)
+	_refresh()
+
+
+## Подтверждение: карта и ход применяются вместе. Повторный вызов ничего не делает.
+func confirm_card_action() -> bool:
+	if busy or mode == Mode.NORMAL or pending == null or game.is_over() or hud.is_promotion_open():
+		return false
+	var ok := false
+	if mode == Mode.RESIZE_PREVIEW:
+		ok = game.apply_resize_card(card_id, pending.from, pending.to, pending.promotion)
+	else:
+		ok = game.apply_rook_step(card_id, pending.from, pending.to)
+	if not ok:
+		return false
+	mode = Mode.NORMAL
+	card_id = -1
+	preview = null
+	pending = null
+	board.clear_ghost_columns()
+	if board.files != game.width:
+		board.build_for(game)
+		board.sync_from(game)
+	_start_move_animation(game.history[-1])
+	return true
 
 
 ## Применяет легальный ход и запускает анимацию. Ввод заблокирован до конца.
 func execute_move(m: ChessMove) -> bool:
 	if busy or game.is_over():
 		return false
+	if mode != Mode.NORMAL:
+		return false
 	if not game.apply_move(m):
 		return false
-	m = game.history[-1]
+	_start_move_animation(game.history[-1])
+	return true
+
+
+func _start_move_animation(m: ChessMove) -> void:
 	busy = true
+	hand_open = false
 	_clear_selection()
+	hud.hide_action()
 	board.clear_marks()
 	board.set_mark(m.from, BoardView.Mark.LAST_BLACK if m.piece < 0 else BoardView.Mark.LAST_WHITE)
 	hud.update_status(game, busy)
+	_refresh_hands()
 	if m.piece < 0:
 		_animate_glove_move(m)
 	else:
 		_animate_white_move(m)
-	return true
 
 
 # --- Анимация -----------------------------------------------------------------------
@@ -269,6 +481,8 @@ func _animate_glove_move(m: ChessMove) -> void:
 	glove.idle = false
 	glove.set_glow(true)
 	var t := _new_tween()
+	if m.has_card():
+		_add_card_show(t, glove, m.card_kind)
 	_add_glove_carry(t, glove, m.from, m.to, m)
 	if m.is_castle():
 		_add_glove_carry(t, glove, m.rook_from, m.rook_to, null)
@@ -279,6 +493,33 @@ func _animate_glove_move(m: ChessMove) -> void:
 		glove.idle = true
 		glove.set_glow(false))
 	t.tween_callback(_finish_move)
+
+
+## Перчатка поднимается над столом и коротко показывает сыгранную карту.
+func _add_card_show(t: Tween, glove: Glove, kind: int) -> void:
+	var side := -1.0 if glove == glove_left else 1.0
+	var show_pos := Vector3(side * 1.6, 3.4, -1.9)
+	t.tween_property(glove, "position", show_pos, glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	t.parallel().tween_property(glove, "rotation", Vector3(0.45, 0, 0), glove_fly_time)
+	t.tween_callback(_spawn_card_prop.bind(kind, show_pos))
+	t.tween_interval(card_show_time)
+	t.tween_callback(_remove_card_prop)
+
+
+func _spawn_card_prop(kind: int, at: Vector3) -> void:
+	_remove_card_prop()
+	card_prop = CardProp.make(kind)
+	add_child(card_prop)
+	card_prop.position = at + Vector3(-signf(at.x) * 0.9, -0.55, 0.7)
+	card_prop.look_at(camera.global_position, Vector3.UP, true)
+	card_prop.scale = Vector3.ONE * 0.3
+	card_prop.create_tween().tween_property(card_prop, "scale", Vector3.ONE * 1.5, 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+
+func _remove_card_prop() -> void:
+	if card_prop != null and is_instance_valid(card_prop):
+		card_prop.queue_free()
+	card_prop = null
 
 
 func _add_glove_carry(t: Tween, glove: Glove, from: Vector2i, to: Vector2i, m: ChessMove) -> void:
@@ -313,6 +554,8 @@ func _add_glove_carry(t: Tween, glove: Glove, from: Vector2i, to: Vector2i, m: C
 
 func _finish_move() -> void:
 	busy = false
+	if board.files != game.width:
+		board.build_for(game)
 	board.sync_from(game)
 	_refresh()
 	move_animation_finished.emit()
@@ -323,21 +566,56 @@ func _finish_move() -> void:
 func _refresh() -> void:
 	_refresh_marks()
 	hud.update_status(game, busy)
+	_refresh_hands()
+	_update_action()
+
+
+func _refresh_hands() -> void:
+	hud.update_hands(game, game.side_to_move if hand_open else -1, can_accept_input() and mode == Mode.NORMAL)
+
+
+func _update_action() -> void:
+	if mode == Mode.NORMAL or busy:
+		hud.hide_action()
+		return
+	var kind := game.card_kind(game.side_to_move, card_id)
+	var title := "«%s»" % ChaosGame.CARD_NAMES.get(kind, "?")
+	var g := view_game()
+	var text := ""
+	if mode == Mode.RESIZE_PREVIEW:
+		var change := "новые вертикали %s и %s подсвечены" % [g.file_letter(0), g.file_letter(g.width - 1)] if g.width > game.width \
+			else "вертикали %s и %s исчезнут" % [game.file_letter(0), game.file_letter(game.width - 1)]
+		text = "%s: доска %d×8 → %d×8, %s. Выберите ход фигурой." % [title, game.width, g.width, change]
+	else:
+		text = "%s: выберите свою ладью (подсвечены), затем соседнюю клетку по диагонали." % title
+	if pending != null:
+		text = "%s: %s → %s. Подтвердите или отмените." % [title, g.square_name(pending.from), g.square_name(pending.to)]
+	hud.show_action(text, pending != null)
 
 
 func _refresh_marks() -> void:
 	board.clear_marks()
+	var g := view_game()
+	if mode == Mode.RESIZE_PREVIEW and g.width > game.width:
+		for y in g.height:
+			for x in [0, g.width - 1]:
+				board.set_mark(Vector2i(x, y), BoardView.Mark.PREVIEW_ADD)
 	if not game.history.is_empty():
 		var last: ChessMove = game.history[-1]
 		var kind := BoardView.Mark.LAST_BLACK if last.piece < 0 else BoardView.Mark.LAST_WHITE
-		board.set_mark(last.from, kind)
-		board.set_mark(last.to, kind)
+		board.set_mark(g.remap_square(last.from, last.board_width), kind)
+		board.set_mark(g.remap_square(last.to, last.board_width), kind)
 	if game.is_in_check() and (not game.is_over() or game.result == ChessGame.Result.CHECKMATE):
-		board.set_mark(game.king_square(game.side_to_move), BoardView.Mark.CHECK)
+		board.set_mark(g.king_square(game.side_to_move), BoardView.Mark.CHECK)
+	if mode == Mode.ROOK_STEP:
+		for m in game.rook_step_moves():
+			board.set_mark(m.from, BoardView.Mark.CANDIDATE)
 	if selected != ChessMove.NO_SQUARE:
 		board.set_mark(selected, BoardView.Mark.SELECTED)
 		for s in targets:
 			board.set_mark(s, BoardView.Mark.CAPTURE if targets[s][0].is_capture() else BoardView.Mark.MOVE)
+	if pending != null:
+		board.set_mark(pending.to, BoardView.Mark.PENDING)
 
 
 # --- Аргументы командной строки (проверка и скриншоты) ---------------------------------
@@ -353,24 +631,73 @@ func _parse_args() -> void:
 			_shot_path = arg.get_slice("=", 1)
 		elif arg.begins_with("--shot-ms="):
 			_shot_ms = arg.get_slice("=", 1).to_int()
+		elif arg.begins_with("--seed="):
+			_deal_rng.seed = arg.get_slice("=", 1).to_int()
+		elif arg.begins_with("--hands="):
+			forced_hands = parse_hands(arg.get_slice("=", 1))
 	if _shot_path != "" and _shot_ms < 0:
 		_shot_after_play = true
 		_shot_ms = 1500
 
 
+## "ESR/RRE" -> [[EXPAND, SHRINK, ROOK_STEP], [ROOK_STEP, ROOK_STEP, EXPAND]].
+static func parse_hands(text: String) -> Array:
+	var out := [[], []]
+	var parts := text.split("/")
+	for i in mini(parts.size(), 2):
+		for ch in parts[i]:
+			var k := "ESR".find(ch.to_upper())
+			if k >= 0:
+				out[i].append(k)
+	return out
+
+
+## Сценарий: "e2e4" — обычный ход; "E:a1z1", "S:e2e4", "R:d1e2" — карта и ход
+## с подтверждением; "hand" — открыть руку; "preview:E" или "preview:E:b1z2" —
+## войти в просмотр карты (и выбрать ход) без подтверждения.
 func _play_next_scripted() -> void:
 	if _play_queue.is_empty():
 		return
 	var u := _play_queue[0]
 	_play_queue.remove_at(0)
-	var from := Vector2i(u.unicode_at(0) - 97, u.substr(1, 1).to_int() - 1)
-	var to := Vector2i(u.unicode_at(2) - 97, u.substr(3, 1).to_int() - 1)
+	if u == "hand":
+		toggle_hand()
+		_play_next_scripted.call_deferred()
+		return
+	var parts := u.split(":")
+	if parts.size() >= 2:
+		var only_preview := parts[0] == "preview"
+		var letter := parts[1] if only_preview else parts[0]
+		var mv := parts[2] if only_preview and parts.size() > 2 else ("" if only_preview else parts[1])
+		var id := _hand_card_of_kind("ESR".find(letter.to_upper()))
+		hand_open = true
+		if id < 0 or not choose_card(id):
+			push_error("Scripted card is unavailable: " + u)
+			return
+		if mv != "":
+			var g := view_game()
+			click_square(g.square_from_name(mv.substr(0, 2)))
+			click_square(g.square_from_name(mv.substr(2, 2)))
+		if only_preview:
+			_play_next_scripted.call_deferred()
+		elif not confirm_card_action():
+			push_error("Scripted card move is illegal: " + u)
+		return
+	var from := game.square_from_name(u.substr(0, 2))
+	var to := game.square_from_name(u.substr(2, 2))
 	var promo := "pnbrqk".find(u[4]) + 1 if u.length() > 4 else 0
 	var m := game.find_move(from, to, promo)
 	if m == null:
 		push_error("Scripted move is illegal: " + u)
 		return
 	execute_move(m)
+
+
+func _hand_card_of_kind(kind: int) -> int:
+	for c in game.hand(game.side_to_move):
+		if c.kind == kind:
+			return c.id
+	return -1
 
 
 var _elapsed_ms := 0.0
