@@ -263,7 +263,8 @@ func _pick_glove(from: Vector2i) -> Glove:
 
 ## Перчатка подлетает к фигуре, переносит её и возвращается на место.
 func _animate_glove_move(m: ChessMove) -> void:
-	var glove := _pick_glove(m.from)
+	# При рокировке берёт перчатка со стороны ладьи.
+	var glove := _pick_glove(m.rook_from if m.is_castle() else m.from)
 	active_glove = glove
 	glove.idle = false
 	glove.set_glow(true)
