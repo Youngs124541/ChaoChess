@@ -6,3 +6,6 @@
 /art/items/*/textures/
 /art/*/textures/
 *.blend1
+
+# Кэш Python при сборке моделей
+tools/blender/props/__pycache__/
