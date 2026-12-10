@@ -59,6 +59,11 @@ def export(name):
         mod.after_bake()
     os.makedirs(L.EXPORT_DIR, exist_ok=True)
     out = os.path.join(L.EXPORT_DIR, name + ".glb")
+    # Godot извлекает текстуры glb рядом и не перезаписывает их при
+    # повторном импорте: старые копии удаляем, иначе новые запечки не дойдут.
+    import glob
+    for stale in glob.glob(os.path.join(L.EXPORT_DIR, name + "_*.jpg*")):
+        os.remove(stale)
     bpy.ops.export_scene.gltf(
         filepath=out, export_format="GLB", export_yup=True, export_apply=True,
         export_image_format="JPEG", export_jpeg_quality=90, export_materials="EXPORT",

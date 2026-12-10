@@ -10,8 +10,9 @@
                  несколько слоёв, фаски, латунная инкрустация, ромб-гравировка
   Corner         угол корпуса со скосом «в ус» и латунной накладкой
   Emblem         знак архива — ромб с глазом, как на рубашке карт
-  RiftFace       открытый торец половины доски на линии раскола: слои
-                 плитки, латуни, дерева и светящиеся трещины (одна клетка)
+  RiftFace0..2   открытый торец половины доски на линии раскола: сколотые
+                 слои кости, латуни, дерева и трещины с тлеющим светом
+                 в глубине (одна клетка, три варианта рисунка)
   RailEnd        торец планки на линии раскола
 
 Оси (Blender): X — вдоль вертикалей (a→h), -Y — к игроку, Z — вверх;
@@ -47,10 +48,10 @@ BAKE = {
     "TileBone0": 256, "TileBone1": 256, "TileBone2": 256,
     "TileStone0": 256, "TileStone1": 256, "TileStone2": 256,
     "RailA": 512, "RailB": 512,
-    "Corner": 512, "Emblem": 512, "RiftFace": 256, "RailEnd": 256,
+    "Corner": 512, "Emblem": 512, "RiftFace0": 256, "RiftFace1": 256, "RiftFace2": 256, "RailEnd": 256,
 }
 BAKE_ARGS = {k: {"presence": 0.12, "ao_strength": 0.4} for k in BAKE if k.startswith("Tile")}
-BAKE_ARGS.update({k: {"presence": 0.22} for k in ("RailA", "RailB", "Corner", "RiftFace", "RailEnd")})
+BAKE_ARGS.update({k: {"presence": 0.22} for k in ("RailA", "RailB", "Corner", "RiftFace0", "RiftFace1", "RiftFace2", "RailEnd")})
 BAKE_ARGS["Emblem"] = {"presence": 0.5, "ao_strength": 0.5}
 
 
@@ -213,8 +214,9 @@ def materials():
                                   edge_wear=0.8, edge_color=(0.98, 0.8, 0.45), bump=0.05),
         "enamel": L.material("ArchiveEnamel", (0.012, 0.04, 0.045), 0.35, 0.0, noise_amount=0.4, bump=0.05),
         "core": L.material("RiftCore", (0.03, 0.03, 0.035), 0.8, 0.0, noise_amount=0.4, bump=0.3),
-        "glow": L.material("RiftGlow", (0.05, 0.25, 0.28), 0.5, 0.0, noise_amount=0.3, bump=0.0,
-                           emission=(0.3, 0.9, 0.95), emission_strength=3.5),
+        "glow": L.material("RiftGlow", (0.03, 0.14, 0.16), 0.5, 0.0, noise_amount=0.3, bump=0.0,
+                           emission=(0.22, 0.72, 0.8), emission_strength=0.9),
+        "slit": L.material("RiftSlit", (0.008, 0.01, 0.012), 0.9, 0.0, noise_amount=0.2, bump=0.0),
         "cut_bone": L.material("RiftBone", (0.7, 0.58, 0.38), 0.6, 0.0, noise_amount=0.15, bump=0.2),
     }
 
@@ -373,43 +375,130 @@ def emblem(m):
     return out
 
 
-def _crack(name, x0, z0, length, m, rnd, thick=0.006):
+def _rough_sheet(name, x0, x1, z0, z1, mat, seed, amp, nx=36, nz=8, lip=0.0):
+    """Сколотая поверхность излома: сетка в плоскости XZ, лицо к -Y.
+    Вершины уходят вглубь (+Y) на шум до amp; lip — сколы по верхней кромке
+    (верх ряда опускается неровно)."""
+    from mathutils import noise
+    bm = bmesh.new()
+    rows = []
+    for j in range(nz + 1):
+        row = []
+        for i in range(nx + 1):
+            x = x0 + (x1 - x0) * i / nx
+            z = z0 + (z1 - z0) * j / nz
+            if j == nz and lip > 0.0:
+                z -= lip * max(0.0, noise.noise(Vector((x * 9.0 + seed * 7.1, 3.3, seed))) + 0.35)
+            d = noise.noise(Vector((x * 7.0 + seed * 13.7, z * 9.0, seed * 3.1)))
+            d += 0.5 * noise.noise(Vector((x * 23.0 + seed, z * 31.0, 1.7 + seed)))
+            y = amp * (0.5 + 0.5 * d)
+            # Кромки по X ровные, чтобы соседние торцы сходились без щелей.
+            if i in (0, nx):
+                y = amp * 0.5
+            row.append(bm.verts.new((x, y, z)))
+        rows.append(row)
+    for j in range(nz):
+        for i in range(nx):
+            bm.faces.new((rows[j][i], rows[j][i + 1], rows[j + 1][i + 1], rows[j + 1][i]))
+    bm.normal_update()
+    for f in bm.faces:
+        f.smooth = True
+    return L.bm_to_object(name, bm, mat=mat)
+
+
+def _crack_path(rnd, x0, z0, heading, length, step=0.035, wobble=0.55):
+    """Ломаная трещины: случайное блуждание с инерцией направления."""
     pts = [(x0, z0)]
-    for i in range(6):
+    ang = heading
+    n = max(3, int(length / step))
+    for _ in range(n):
+        ang += rnd.uniform(-wobble, wobble)
+        ang = heading + max(-1.0, min(1.0, ang - heading))
         x, z = pts[-1]
-        pts.append((x + length / 6, z + rnd.uniform(-0.018, 0.018)))
-    segs = []
-    for (x1, z1), (x2, z2) in zip(pts, pts[1:]):
-        seg = L.box(name, (math.hypot(x2 - x1, z2 - z1) + 0.004, 0.006, thick), ((x1 + x2) / 2, 0, (z1 + z2) / 2),
-                    mat=m["glow"])
-        seg.rotation_euler = (0, -math.atan2(z2 - z1, x2 - x1), 0)
-        L.apply_transform(seg)
-        segs.append(seg)
-    return segs
+        st = step * rnd.uniform(0.6, 1.3)
+        pts.append((x + math.cos(ang) * st, z + math.sin(ang) * st))
+    return pts
 
 
-def rift_face(m):
-    """Открытый торец половины доски: слои артефакта на линии раскола.
-    Плита толщиной 0.03 вдоль X (одна клетка), лицо — к -Y (к игроку),
-    центр по толщине — y = 0."""
+def _ribbon(name, pts, w0, w1, y, mat, zmin, zmax):
+    """Сужающаяся лента вдоль ломаной в плоскости XZ на глубине y."""
+    bm = bmesh.new()
+    left, right = [], []
+    n = len(pts)
+    for i, (x, z) in enumerate(pts):
+        a = pts[max(i - 1, 0)]
+        b = pts[min(i + 1, n - 1)]
+        dx, dz = b[0] - a[0], b[1] - a[1]
+        ln = math.hypot(dx, dz) or 1.0
+        nx_, nz_ = -dz / ln, dx / ln
+        t = i / (n - 1)
+        w = (w0 + (w1 - w0) * t) * (0.6 + 0.4 * math.sin(t * math.pi + 0.3))
+        zc = lambda v: max(zmin, min(zmax, v))
+        left.append(bm.verts.new((max(-0.5, min(0.5, x + nx_ * w)), y, zc(z + nz_ * w))))
+        right.append(bm.verts.new((max(-0.5, min(0.5, x - nx_ * w)), y, zc(z - nz_ * w))))
+    for i in range(n - 1):
+        bm.faces.new((left[i], left[i + 1], right[i + 1], right[i]))
+    bm.normal_update()
+    obj = L.bm_to_object(name, bm, mat=mat)
+    # Лицо ленты — к -Y.
+    me = obj.data
+    if me.polygons and me.polygons[0].normal.y > 0:
+        bm2 = bmesh.new()
+        bm2.from_mesh(me)
+        bmesh.ops.reverse_faces(bm2, faces=bm2.faces)
+        bm2.to_mesh(me)
+        bm2.free()
+    return obj
+
+
+def _cracks(prefix, m, rnd, x_range, z_range, count, depth_y):
+    """Трещины излома: тёмная щель и узкая жилка слабого свечения в
+    глубине, с ответвлениями."""
     parts = []
-    layers = [  # (z0, z1, материал, утопление лица)
-        (-0.06, -0.035, "wood_dark", 0.0),
-        (-0.035, -0.03, "brass", -0.003),
-        (-0.03, 0.04, "core", 0.004),
-        (0.04, 0.046, "brass_clean", -0.003),
-        (0.046, 0.08, "cut_bone", 0.0),
+    zmin, zmax = z_range
+    for k in range(count):
+        x0 = rnd.uniform(*x_range)
+        z0 = rnd.uniform(zmin + 0.02, zmax - 0.02)
+        heading = rnd.choice([0.0, math.pi]) + rnd.uniform(-0.5, 0.5)
+        main = _crack_path(rnd, x0, z0, heading, rnd.uniform(0.35, 0.7))
+        branches = [main]
+        for _ in range(rnd.randint(1, 3)):
+            bx, bz = main[rnd.randint(1, len(main) - 2)]
+            branches.append(_crack_path(rnd, bx, bz, rnd.uniform(-math.pi, math.pi), rnd.uniform(0.06, 0.18)))
+        for bi, pts in enumerate(branches):
+            w = 0.007 if bi == 0 else 0.0045
+            parts.append(_ribbon("%sSlit%d_%d" % (prefix, k, bi), pts, w, w * 0.25, depth_y - 0.0008,
+                                 m["slit"], zmin, zmax))
+            parts.append(_ribbon("%sVein%d_%d" % (prefix, k, bi), pts, w * 0.38, w * 0.08, depth_y - 0.0016,
+                                 m["glow"], zmin, zmax))
+    return parts
+
+
+def rift_face(m, seed):
+    """Открытый торец половины доски: слои артефакта на линии раскола,
+    сколотые и неровные, с трещинами, в глубине которых тлеет свет.
+    Плита толщиной ~0.03 вдоль X (одна клетка), лицо — к -Y (к игроку),
+    центр по толщине — y = 0. Три варианта рисунка (seed)."""
+    rnd = random.Random(101 + seed * 17)
+    parts = []
+    # Задник: сплошной блок, чтобы между сколами не просвечивало.
+    parts.append(L.box("Back", (1.0, 0.018, 0.14), (0, 0.021, 0.01), mat=m["core"]))
+    layers = [  # (z0, z1, материал, глубина неровности, сколы кромки)
+        (-0.06, -0.035, "wood_dark", 0.004, 0.0),
+        (-0.035, -0.03, "brass", 0.001, 0.0),
+        (-0.03, 0.04, "core", 0.009, 0.0),
+        (0.04, 0.046, "brass_clean", 0.001, 0.0),
+        (0.046, 0.08, "cut_bone", 0.006, 0.012),
     ]
-    for i, (z0, z1, mk, inset) in enumerate(layers):
-        b = L.box("Layer%d" % i, (1.0, 0.03 - inset, z1 - z0), (0, inset / 2, (z0 + z1) / 2), mat=m[mk])
-        parts.append(b)
-    rnd = random.Random(11)
-    for k in range(3):
-        for seg in _crack("Crack", -0.5, rnd.uniform(-0.02, 0.03), 1.0, m, rnd, 0.006 + 0.003 * k):
-            seg.location.y = -0.013
-            L.apply_transform(seg)
-            parts.append(seg)
-    out = L.join(parts, "RiftFace")
+    for i, (z0, z1, mk, amp, lip) in enumerate(layers):
+        sheet = _rough_sheet("Layer%d" % i, -0.5, 0.5, z0, z1, m[mk], seed * 5 + i, amp,
+                             nz=max(2, int((z1 - z0) / 0.008)), lip=lip)
+        sheet.location.y = -0.003 * (i % 2)
+        L.apply_transform(sheet)
+        parts.append(sheet)
+    parts += _cracks("C", m, rnd, (-0.45, 0.45), (-0.055, 0.075), 2, -0.004)
+    out = L.join(parts, "RiftFace%d" % seed)
+    L.smooth(out, 40)
     return out
 
 
@@ -428,12 +517,15 @@ def rail_end(m):
     ring.location = (-0.011, 0, 0)
     L.apply_transform(ring)
     parts.append(ring)
+    # Трещина по излому планки: щель и тлеющая жилка (в плоскости YZ).
     rnd = random.Random(5)
-    for seg in _crack("Crack", -0.38, 0.02, 0.34, m, rnd, 0.007):
-        seg.rotation_euler = (0, 0, math.pi / 2)
-        seg.location = (-0.012, 0, 0)
-        L.apply_transform(seg)
-        parts.append(seg)
+    # Лента строится лицом к -Y; поворот на -90° вокруг Z даёт лицо к -X,
+    # а x ленты становится -y планки (наружу).
+    for c in _cracks("R", m, rnd, (0.1, 0.28), (-0.03, 0.1), 1, 0.0):
+        c.rotation_euler = (0, 0, -math.pi / 2)
+        c.location = (-0.0135, 0, 0)
+        L.apply_transform(c)
+        parts.append(c)
     out = L.join(parts, "RailEnd")
     return out
 
@@ -450,7 +542,8 @@ def build():
     objs.append(rail("RailB", m, "wood2"))
     objs.append(corner(m))
     objs.append(emblem(m))
-    objs.append(rift_face(m))
+    for i in range(3):
+        objs.append(rift_face(m, i))
     objs.append(rail_end(m))
     # Раскладка для осмотра в Blender (в игре важны только меши).
     for i, o in enumerate(objs):

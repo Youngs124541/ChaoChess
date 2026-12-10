@@ -497,6 +497,28 @@ def _put(img, arr):
     img.update()
 
 
+def _dilate(arrays, mask, steps=16):
+    """Растягивает края UV-островов в пустой фон, чтобы фильтрация и
+    мип-уровни не подмешивали чёрный на швах (тёмные полосы на пальцах)."""
+    import numpy as np
+    mask = mask.copy()
+    for _ in range(steps):
+        if mask.all():
+            break
+        acc = [np.zeros_like(a) for a in arrays]
+        cnt = np.zeros(mask.shape, dtype=np.float32)
+        for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)):
+            m = np.roll(np.roll(mask, dy, 0), dx, 1).astype(np.float32)
+            cnt += m
+            for i, a in enumerate(arrays):
+                acc[i] += np.roll(np.roll(a, dy, 0), dx, 1) * m[..., None]
+        grow = (~mask) & (cnt > 0)
+        for i, a in enumerate(arrays):
+            a[grow] = acc[i][grow] / cnt[grow][:, None]
+        mask |= grow
+    return arrays
+
+
 def bake_object(obj, size, out_dir, ao_strength=0.55, presence=0.42):
     """Запекает материалы объекта в albedo (с AO), ORM, нормали и, если
     есть, свечение. Возвращает новый материал для glTF."""
@@ -527,6 +549,8 @@ def bake_object(obj, size, out_dir, ao_strength=0.55, presence=0.42):
         _bake(obj, "EMIT", emit, 1)
     a = _pixels(albedo)
     o = _pixels(ao)
+    # Покрытие островов: и цвет, и AO запеклись (фон остаётся нулём).
+    covered = (a[..., :3].max(axis=2) > 0.0) & (o[..., 0] > 0.0)
     occl = 1.0 - ao_strength * (1.0 - o[..., :1])
     a[..., :3] = a[..., :3] * occl
     _put(albedo, a)
@@ -543,7 +567,12 @@ def bake_object(obj, size, out_dir, ao_strength=0.55, presence=0.42):
     e = _pixels(emit) if has_emission else np.zeros_like(a)
     e[..., :3] = np.clip(e[..., :3] + a[..., :3] * presence, 0.0, 1.0)
     e[..., 3] = 1.0
-    _put(emit, e)
+    nrm = _pixels(normal)
+    alb, orm_a = _pixels(albedo), _pixels(orm)
+    alb, orm_a, nrm, e = _dilate([alb, orm_a, nrm, e], covered)
+    for img, arr2 in ((albedo, alb), (orm, orm_a), (normal, nrm), (emit, e)):
+        arr2[..., 3] = 1.0
+        _put(img, arr2)
 
     os.makedirs(out_dir, exist_ok=True)
     images = {"albedo": albedo, "orm": orm, "normal": normal, "emit": emit}

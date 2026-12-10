@@ -88,6 +88,7 @@ func build(p_files: int, p_ranks: int, p_letters: PackedStringArray = PackedStri
 		var bm := BoxMesh.new()
 		bm.size = Vector3(w, 0.13, d / 2.0)
 		bed.mesh = bm
+		bed.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		bed.material_override = _bed_material()
 		bed.name = "Bed" if half == 0 else "BedFar"
 		add_child(bed)
@@ -130,7 +131,7 @@ func build(p_files: int, p_ranks: int, p_letters: PackedStringArray = PackedStri
 		# Сторона половины относительно линии (к камере +1).
 		var side := signf(square_to_world(Vector2i(0, ref)).z - line_z)
 		for x in files:
-			var face := _kit_instance("RiftFace")
+			var face := _kit_instance("RiftFace%d" % (x % 3))
 			face.name = "RiftFace%s%d" % ["W" if white_half else "B", x]
 			# Лицо торца смотрит в щель (от своей половины).
 			face.rotation.y = PI if side > 0 else 0.0
@@ -155,7 +156,7 @@ func build(p_files: int, p_ranks: int, p_letters: PackedStringArray = PackedStri
 	_rift_light.omni_range = 2.6
 	_rift_light.visible = false
 	add_child(_rift_light)
-	# Глубина щели: почти чёрная вода с тонкой светящейся жилой посередине.
+	# Глубина щели: почти чёрная вода, над ней — тусклая дымка света.
 	_water = MeshInstance3D.new()
 	_water.name = "RiftWater"
 	var wm := BoxMesh.new()
@@ -166,25 +167,51 @@ func build(p_files: int, p_ranks: int, p_letters: PackedStringArray = PackedStri
 	water_mat.metallic = 0.5
 	water_mat.roughness = 0.1
 	water_mat.emission_enabled = true
-	water_mat.emission = Color(0.04, 0.16, 0.18)
-	water_mat.emission_energy_multiplier = 0.6
+	water_mat.emission = Color(0.02, 0.08, 0.09)
+	water_mat.emission_energy_multiplier = 0.5
 	_water.material_override = water_mat
 	_water.position = Vector3(0, -0.05, 0)
 	_water.visible = false
 	add_child(_water)
-	var vein := MeshInstance3D.new()
-	vein.name = "RiftVein"
-	var vm := BoxMesh.new()
-	vm.size = Vector3(w + 0.6, 0.012, 0.05)
-	vein.mesh = vm
-	var vein_mat := StandardMaterial3D.new()
-	vein_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	vein_mat.albedo_color = Color(0.45, 0.95, 1.0)
-	vein.material_override = vein_mat
-	# Жила — дочерний узел воды; масштаб воды по Z её не растягивает.
-	vein.position = Vector3(0, 0.012, 0)
-	_water.add_child(vein)
-	_vein = vein
+	# Свет из глубины: не ровная полоса, а мягкая дымка, ярче к середине
+	# щели и неровная по длине (шум), складывается со светом поверх воды.
+	var haze := MeshInstance3D.new()
+	haze.name = "RiftHaze"
+	var hm := PlaneMesh.new()
+	hm.size = Vector2(w + 0.4, 1.0)
+	haze.mesh = hm
+	var grad := Gradient.new()
+	grad.offsets = PackedFloat32Array([0.0, 0.5, 1.0])
+	grad.colors = PackedColorArray([Color.BLACK, Color.WHITE, Color.BLACK])
+	var gt := GradientTexture2D.new()
+	gt.gradient = grad
+	gt.fill_from = Vector2(0, 0)
+	gt.fill_to = Vector2(0, 1)
+	gt.width = 8
+	gt.height = 64
+	var noise := FastNoiseLite.new()
+	noise.frequency = 0.02
+	noise.seed = 7
+	var nt := NoiseTexture2D.new()
+	nt.noise = noise
+	nt.width = 256
+	nt.height = 32
+	nt.seamless = true
+	var haze_mat := StandardMaterial3D.new()
+	haze_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	haze_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	haze_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	haze_mat.albedo_color = Color(0.16, 0.5, 0.55)
+	haze_mat.albedo_texture = gt
+	haze_mat.detail_enabled = true
+	haze_mat.detail_blend_mode = BaseMaterial3D.BLEND_MODE_MUL
+	haze_mat.detail_albedo = nt
+	haze_mat.uv2_scale = Vector3(1, 1, 1)
+	haze.material_override = haze_mat
+	# Дымка — дочерний узел воды и растягивается вместе с ней по ширине щели.
+	haze.position = Vector3(0, 0.011, 0)
+	_water.add_child(haze)
+	_vein = haze
 	for p in _rift_parts:
 		p.visible = false
 
@@ -245,6 +272,10 @@ static func _kit_mesh(part: String) -> Mesh:
 func _kit_instance(part: String) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = _kit_mesh(part)
+	# Корпус и плитки тени не отбрасывают: свет лампы падает сверху, а
+	# самозатенение плоского поля на части видеокарт давало резкий
+	# многоугольный контур через клетки. Тени дают только фигуры.
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
 	return mi
 
@@ -465,13 +496,11 @@ func set_rift_gap(gap: float) -> void:
 			p.visible = rift_gap > 0.01
 	if _rift_light != null:
 		_rift_light.visible = rift_gap > 0.01
-		_rift_light.light_energy = clampf(rift_gap / RIFT_GAP, 0.0, 1.0) * 3.0
+		_rift_light.light_energy = clampf(rift_gap / RIFT_GAP, 0.0, 1.0) * 2.0
 		_rift_light.position = Vector3(0, -0.02, ((ranks / 2.0 - ChessGame.RIFT_RANK) * SQUARE) * _facing() - rift_gap / 2.0)
 	if _water != null:
 		_water.visible = rift_gap > 0.01
 		_water.scale = Vector3(1, 1, maxf(rift_gap, 0.001))
-		if _vein != null:
-			_vein.scale = Vector3(1, 1, 1.0 / maxf(rift_gap, 0.001))
 		_water.position.z = ((ranks / 2.0 - ChessGame.RIFT_RANK) * SQUARE) * _facing() - rift_gap / 2.0
 
 
