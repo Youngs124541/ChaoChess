@@ -254,32 +254,39 @@ def _rx_at(y):
 
 
 def _phalanx(name, length, r0, r1, m, tip=False, crease=True):
-    """Фаланга вдоль -Y от сустава (начало координат) — пухлая капсула."""
+    """Фаланга вдоль -Y от сустава (начало координат). Оба конца — полусферы
+    с центрами ровно в суставах и тем же сечением, что у соседней фаланги,
+    поэтому при любом сгибе ткань остаётся цельной: без щелей и «шарниров».
+    Кончик пальца — чуть пухлый округлый."""
+    def sec(y, r):
+        # Складки ткани на сгибе: две мягкие ложбинки на тыльной стороне
+        # перед следующим суставом (только у фаланг, которые сгибаются).
+        top = 0.97
+        if crease:
+            for yc, depth in ((-length + 0.02, 0.07), (-length + 0.05, 0.05)):
+                top -= depth * math.exp(-((y - yc) / 0.008) ** 2)
+        return (y, r, r * top, r * 0.9, 2.15)
     st = []
-    n = 10
+    for k in range(7, 0, -1):            # полусфера назад, в предыдущий сустав
+        a = math.pi / 2 * k / 7
+        # Чуть меньше соседней полусферы: она прячется внутри, без мерцания
+        # совпадающих поверхностей.
+        rb = r0 * 0.95
+        st.append(sec(rb * math.sin(a), max(rb * math.cos(a), r0 * 0.04)))
+    n = 28
     for k in range(n + 1):
         t = k / n
-        y = -t * length
-        r = r0 + (r1 - r0) * t
-        r *= 1.0 + 0.06 * math.sin(math.pi * t)   # пухлая середина
-        st.append((y, r, r * 0.97, r * 0.9, 2.15))
-    # Скругление назад (в сустав) и вперёд (к следующей фаланге или кончику).
-    back = [(r0 * 0.55, 0.85), (r0 * 0.3, 0.45)]
-    st = [(-0.0 + d, r0 * f, r0 * f * 0.97, r0 * f * 0.9, 2.0) for d, f in reversed(back)] + st
-    end = [(0.35, 0.92), (0.75, 0.62), (0.95, 0.3)] if tip else [(0.45, 0.85), (0.75, 0.45)]
-    st += [(-length - r1 * d, r1 * f, r1 * f * 0.97, r1 * f * 0.9, 2.0) for d, f in end]
+        r = (r0 + (r1 - r0) * t) * (1.0 + 0.02 * math.sin(math.pi * t))
+        if k == 0:
+            r *= 0.95
+        st.append(sec(-t * length, r))
+    rt = r1 * (1.08 if tip else 1.0)
+    for k in range(1, 8):                # полусфера вперёд (кончик или сустав)
+        a = math.pi / 2 * k / 7
+        st.append(sec(-length - rt * math.sin(a) * (0.92 if tip else 1.0), max(rt * math.cos(a), rt * 0.04)))
     obj = loft(name, st, 24, m["cloth"])
     L.subdivide(obj, 1)
     parts = [obj]
-    if crease:
-        # Складки ткани над суставом — короткие дуги стежком.
-        for k, yy in enumerate((-0.022, -0.04)):
-            arc = L.torus("Crease", r0 * 1.02, 0.0055, 20, 6, mat=m["thread"],
-                          arc=(math.radians(35), math.radians(145)))
-            arc.rotation_euler = (math.pi / 2, 0, 0)
-            arc.location = (0, yy - k * 0.0, 0)
-            L.apply_transform(arc)
-            parts.append(arc)
     out = L.join(parts, name)
     L.smooth(out, 60)
     return out
@@ -400,7 +407,9 @@ def build():
     protos = L.collection("BakePrototypes")
     for i, o in enumerate(ph + th):
         protos.objects.link(o)
-        o.location = (1.0 + i * 0.25, 0, 0)
+        # Далеко друг от друга и от руки: иначе AO запекает тени соседей
+        # тёмными полосами на общих мешах фаланг.
+        o.location = (40.0 + i * 40.0, 0, 0)
     return [palm, cuff] + ph + th
 
 

@@ -11,8 +11,9 @@ extends Node3D
 ## точка хвата между пальцами.
 
 ## Позы пальцев: OPEN — раскрытая ладонь, FIST — кулак (удар), POINT —
-## указательный палец к цели, SHOW — ладонь вверх с предметом.
-enum Pose { OPEN, FIST, POINT, SHOW }
+## указательный палец к цели, SHOW — ладонь вверх с предметом, PINCH —
+## большой и указательный зажимают угол карты.
+enum Pose { OPEN, FIST, POINT, SHOW, PINCH }
 
 const MODEL := preload("res://assets/gloves/gloves.glb")
 ## Где центр ладони модели в координатах перчатки (под ним точка хвата).
@@ -126,8 +127,27 @@ func set_pose(p: int) -> void:
 			for i in _joints.size():
 				_curl_finger(i, 0.5 + 0.06 * i)
 			_curl_thumb(0.25)
+		Pose.PINCH:
+			# Щепоть: указательный и большой сходятся, остальные поджаты.
+			_curl_finger(0, 0.9)
+			# Остальные веером: мультяшное «ой, смотрите».
+			for i in range(1, _joints.size()):
+				_curl_finger(i, 0.3 + 0.12 * i)
+			_curl_thumb(0.45)
 		_:
 			set_grip(0.0)
+
+
+## Точка между кончиками большого и указательного пальцев (координаты
+## перчатки) — сюда ложится угол показываемой карты.
+func pinch_point() -> Vector3:
+	var tips: Array[Vector3] = []
+	for pair in [["Finger0_3", 0.15], ["Thumb_2", 0.16]]:
+		var n := _model.find_child(pair[0], true, false) as Node3D
+		if n == null:
+			return Vector3(0, 0, 0.3)
+		tips.append(to_local(n.global_transform * Vector3(0, 0, float(pair[1]))))
+	return (tips[0] + tips[1]) / 2.0
 
 
 ## Сгиб пальца i: k = 0 — раскрыт, 1 — кулак (продолжается за пределы).
@@ -154,6 +174,56 @@ func _curl_thumb(k: float) -> void:
 ## Текущий сгиб пальцев (для тестов и отладки).
 func finger_curl(i: int) -> float:
 	return _curl[i] if i < _curl.size() else 0.0
+
+
+## Хват фигуры при переносе: кисть за фигурой, ладонь к игроку, пальцы
+## идут вбок и чуть вниз и обхватывают шею фигуры спереди (плоскость сгиба
+## почти горизонтальна, как у руки, взявшей бутылку). Голова и основание
+## фигуры остаются видны со штатной камеры.
+## Вид фигуры → [высота хвата над основанием, радиус фигуры на этой высоте].
+const PIECE_GRIP := {1: [0.4, 0.15], 2: [0.46, 0.2], 3: [0.54, 0.13], 4: [0.48, 0.22], 5: [0.6, 0.14], 6: [0.64, 0.15]}
+## Наклон пальцев вниз от горизонтали (рад).
+const GRIP_TILT := 0.6
+## Средний палец: костяшка в координатах перчатки и длина пальца (по
+## суставам, с кончиком). Согнутый палец лежит примерно по дуге окружности:
+## радиус R = длина / суммарный угол сгиба, центр — под костяшкой на R.
+const KNUCKLE := Vector3(0, 0.2, -0.25)
+const FINGER_LEN := 0.52
+## Толщина пальца от оси до поверхности ткани.
+const FINGER_R := 0.085
+
+
+## Радиус оси пальцев, чтобы ткань легла на фигуру радиуса r.
+static func _wrap_radius(r: float) -> float:
+	return r + FINGER_R
+
+
+func _grip_basis() -> Basis:
+	var side := 1.0 if is_left else -1.0
+	var d := Vector3(side * cos(GRIP_TILT), -sin(GRIP_TILT), 0)
+	var y := Vector3(0, 0, -1)
+	return Basis(y.cross(d), y, d)
+
+
+## Положение перчатки относительно основания фигуры вида piece_type в
+## момент хвата (без поворота фигуры).
+func grip_transform(piece_type: int) -> Transform3D:
+	var g: Array = PIECE_GRIP.get(piece_type, [0.45, 0.18])
+	var b := _grip_basis()
+	var c := KNUCKLE + Vector3(0, -_wrap_radius(float(g[1])), 0.03)
+	return Transform3D(b, Vector3(0, float(g[0]), 0) - b * c)
+
+
+## Сгиб пальцев, при котором они ложатся на фигуру вида piece_type.
+func grip_curl(piece_type: int) -> float:
+	var g: Array = PIECE_GRIP.get(piece_type, [0.45, 0.18])
+	var open_sum := 0.0
+	var fist_sum := 0.0
+	for i in 3:
+		open_sum += CURL_OPEN[i]
+		fist_sum += CURL_FIST[i]
+	var turn := FINGER_LEN / _wrap_radius(float(g[1]))
+	return clampf((turn - open_sum) / (fist_sum - open_sum), 0.25, 0.9)
 
 
 ## Масштаб дужки «Наручников» на запястье: кольцо модели (внутренний

@@ -42,7 +42,7 @@ func _initialize() -> void:
 		g.idle = false
 		root3d.add_child(g)
 		await process_frame
-		g.rotation = Vector3(float(args.get("pitch_glove", "0")), 0, float(args.get("roll", "0")))
+		g.rotation = Vector3(float(args.get("pitch_glove", "0")), float(args.get("yaw_glove", "0")), float(args.get("roll", "0")))
 		if args.has("kind"):
 			var k := int(args["kind"])
 			var p := ItemProp.make_held(k, not g.is_left)
@@ -51,6 +51,42 @@ func _initialize() -> void:
 			g.set_pose(Glove.Pose.FIST if k == ChaosGame.Item.HAMMER else Glove.Pose.SHOW)
 		if args.has("cuffed"):
 			g.set_cuffed(true)
+		if args.has("piece"):
+			# Хват фигуры: --piece=1..6 (фигура в начале координат).
+			var pt := int(args["piece"])
+			var pc := PieceFactory.create(pt)
+			root3d.add_child(pc)
+			g.transform = g.grip_transform(pt)
+			g.set_grip(float(args.get("curl", str(g.grip_curl(pt)))))
+		if args.has("pose"):
+			g.set_pose(int(args["pose"]))
+		if args.has("grip"):
+			g.set_grip(float(args["grip"]))
+		if args.has("dbg"):
+			# Отладка материалов: --dbg=nonormal|noorm|albedo
+			for mi in g.find_children("*", "MeshInstance3D", true, false):
+				for si in (mi as MeshInstance3D).get_surface_override_material_count():
+					var mat := (mi as MeshInstance3D).get_active_material(si)
+					if mat is StandardMaterial3D:
+						var sm3 := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+						if args["dbg"] == "nonormal":
+							sm3.normal_enabled = false
+						elif args["dbg"] == "noorm":
+							sm3.ao_enabled = false
+							sm3.metallic_texture = null
+							sm3.roughness_texture = null
+							sm3.metallic = 0.0
+							sm3.roughness = 0.8
+						(mi as MeshInstance3D).set_surface_override_material(si, sm3)
+		if args.has("mark"):
+			# Отметка точки щепоти (проверка позы PINCH).
+			var m := MeshInstance3D.new()
+			var sm := SphereMesh.new()
+			sm.radius = 0.03
+			sm.height = 0.06
+			m.mesh = sm
+			g.add_child(m)
+			m.position = g.pinch_point()
 		item = g
 	elif args.has("board"):
 		# Доска без партии: --board=6|8|10 [--rift] [--cam=x,y,z --look=x,y,z]

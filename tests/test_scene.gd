@@ -139,9 +139,11 @@ func test_click_move_and_glove() -> void:
 	check(main.glove_left.position.distance_to(rest_l) > 0.5, "glove left its rest spot")
 	var saw_close := false
 	var guard := 0
+	# Точка хвата коня: перчатка обхватывает его сбоку на нужной высоте.
+	var knight_grip: Vector3 = main.glove_left.grip_transform(ChessGame.KNIGHT).origin
 	while main.busy and guard < 600:
 		var knight: Node3D = main.board.piece_node(sq("b8"))
-		if knight and main.glove_left.position.distance_to(knight.position + Vector3(0, 0.84, 0.05)) < 0.05:
+		if knight and main.glove_left.position.distance_to(knight.position + knight_grip) < 0.05:
 			saw_close = true
 		await tree.process_frame
 		guard += 1
