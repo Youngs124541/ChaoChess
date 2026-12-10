@@ -324,7 +324,7 @@ godot --path . -- --item-seed=5 --play="e2e4 M:*:e7e5" --shot-ms=1250 --screensh
 запястьях перчаток. На подносе у каждой копии предмета своё гнездо (4 в раунде).
 Как пересобрать модели и добавить новый предмет — `docs/ITEMS.md`.
 Кадр в момент применения: `--shot-item=событие:мс` (`show`, `raise`, `hit`,
-`burn`, `lock`).
+`burn`, `lock`; `grab` — перчатка обхватила фигуру).
 
 ```sh
 godot --path . -- --item-seed=5 --play="e2e4 M:*:e7e5" --shot-item=hit:30 --screenshot=hammer.png

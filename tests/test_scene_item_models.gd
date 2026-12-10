@@ -15,6 +15,7 @@ func run_async(p_tree: SceneTree) -> void:
 	tree.root.add_child(main)
 	await frames(3)
 	test_catalog_scenes()
+	test_glove_model_joints()
 	await test_glove_hammer_lands_on_target()
 	await test_free_hammer_lands_on_target()
 	await test_ashtray_burns_in_bowl()
@@ -41,6 +42,34 @@ func test_catalog_scenes() -> void:
 	var ph := ItemCatalog.instantiate(15)
 	check(ph != null and ph.has_marker("Grip"), "future item gets a placeholder with grip")
 	ph.free()
+
+
+## Перчатки из Blender: три пальца по три фаланги и большой палец; кулак
+## смыкается вокруг точки хвата, правая — зеркало левой.
+func test_glove_model_joints() -> void:
+	for glove in [main.glove_left, main.glove_right]:
+		glove.idle = false
+		var tips: Array[Node3D] = []
+		for i in 3:
+			for k in 3:
+				check(glove.find_child("Finger%d_%d" % [i, k + 1], true, false) != null, "glove finger %d joint %d" % [i, k + 1])
+			tips.append(glove.find_child("Finger%d_3M" % i, true, false))
+		check(glove.find_child("Thumb_2", true, false) != null, "glove has a jointed thumb")
+		var hold: Vector3 = glove.to_global(glove.hold_transform().origin)
+		glove.set_grip(0.0)
+		var open_d := 0.0
+		for t in tips:
+			open_d += t.global_position.distance_to(hold) / 3.0
+		glove.set_grip(1.0)
+		var fist_d := 0.0
+		for t in tips:
+			fist_d += t.global_position.distance_to(hold) / 3.0
+		check(fist_d < open_d - 0.1 and fist_d < 0.3, "fist closes around the hold point (%.2f → %.2f)" % [open_d, fist_d])
+		glove.set_grip(0.0)
+		glove.idle = true
+	var lx: float = main.glove_left.to_local(main.glove_left.find_child("Thumb_1", true, false).global_position).x
+	var rx: float = main.glove_right.to_local(main.glove_right.find_child("Thumb_1", true, false).global_position).x
+	check(lx > 0.1 and rx < -0.1, "thumbs face the middle of the table on both gloves")
 
 
 func test_glove_hammer_lands_on_target() -> void:

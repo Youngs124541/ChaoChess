@@ -178,8 +178,8 @@ func _ready() -> void:
 	get_viewport().size_changed.connect(_fit_camera)
 	_fit_camera()
 	board.build(game.width, game.height)
-	glove_left.set_rest(Vector3(-3.3, 1.25, -5.1), Vector3(0.3, 0.4, 0))
-	glove_right.set_rest(Vector3(3.3, 1.25, -5.1), Vector3(0.3, -0.4, 0))
+	glove_left.set_rest(Vector3(-4.05, 1.1, -4.9), Vector3(0.45, 0.45, 0.15))
+	glove_right.set_rest(Vector3(4.05, 1.1, -4.9), Vector3(0.45, -0.45, -0.15))
 	hud.new_round_requested.connect(new_round)
 	hud.promotion_chosen.connect(_on_promotion_chosen)
 	hud.card_chosen.connect(choose_card)
@@ -1491,12 +1491,16 @@ func _add_glove_carry(t: Tween, glove: Glove, from: Vector2i, to: Vector2i, m: C
 	var a := board.square_to_world(from)
 	var b := board.square_to_world(to)
 	var carry_rot := Vector3(0.75, 0.0, 0.0)
-	# 1. Подлёт и зависание над фигурой.
+	# 1. Подлёт и зависание над фигурой; пальцы заранее растопырены —
+	# видно намерение взять.
 	t.tween_property(glove, "position", a + grip + Vector3(0, 0.55, 0), glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	t.parallel().tween_property(glove, "rotation", carry_rot, glove_fly_time)
-	# 2. Опускается и сжимает пальцы.
+	t.parallel().tween_method(glove.set_grip, 0.0, GLOVE_REACH_GRIP, glove_fly_time)
+	# 2. Опускается и обхватывает фигуру пальцами.
 	t.tween_property(glove, "position", a + grip, glove_grab_time).set_ease(Tween.EASE_IN)
-	t.tween_method(glove.set_grip, 0.0, 1.0, glove_grab_time)
+	t.tween_method(glove.set_grip, GLOVE_REACH_GRIP, GLOVE_CARRY_GRIP, glove_grab_time).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	# Кадр захвата (--shot-item=grab:мс) — только отметка для снимка.
+	t.tween_callback(_arm_item_shot.bind("grab"))
 	# 3. Переносит фигуру по дуге.
 	t.tween_method(func(k: float):
 		var p := _arc(a, b, k, 0.9)
@@ -1504,12 +1508,21 @@ func _add_glove_carry(t: Tween, glove: Glove, from: Vector2i, to: Vector2i, m: C
 		glove.position = p + grip, 0.0, 1.0, carry_time).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	if m != null:
 		_add_capture(t, m, carry_time * 0.65)
-	# 4. Отпускает; при превращении фигура меняется под перчаткой.
-	t.tween_method(glove.set_grip, 1.0, 0.0, glove_grab_time)
+	# 4. Отпускает (пальцы коротко раскрываются); при превращении фигура
+	# меняется под перчаткой.
+	t.tween_method(glove.set_grip, GLOVE_CARRY_GRIP, GLOVE_REACH_GRIP * 0.6, glove_grab_time)
 	if m != null and m.is_promotion():
 		t.tween_callback(_promote_visual.bind(m))
 		t.tween_interval(0.3)
+	# 5. Поднимается, пальцы расслабляются.
 	t.tween_property(glove, "position", b + grip + Vector3(0, 0.6, 0), glove_grab_time * 1.5).set_ease(Tween.EASE_OUT)
+	t.parallel().tween_method(glove.set_grip, GLOVE_REACH_GRIP * 0.6, 0.15, glove_grab_time * 1.5)
+
+
+## Сгиб пальцев перчатки при переносе: на подлёте растопырены, на фигуре —
+## обхватывают её голову (не до кулака, чтобы пальцы не входили в фигуру).
+const GLOVE_REACH_GRIP := -0.45
+const GLOVE_CARRY_GRIP := 0.78
 
 
 func _finish_move() -> void:
