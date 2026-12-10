@@ -4,3 +4,5 @@
 /screenshots/tmp/
 !/assets/card_portraits/*.png.import
 /art/items/*/textures/
+/art/*/textures/
+*.blend1

@@ -40,6 +40,21 @@ var _rank_nodes: Array = []
 var _water: MeshInstance3D
 var _barrier_node: Node3D
 var _barrier_sq := ChessMove.NO_SQUARE
+## Открытые торцы на линии раскола (видны, пока половины разошлись).
+var _rift_parts: Array[Node3D] = []
+var _rift_light: OmniLight3D
+var _vein: MeshInstance3D
+
+## Детали корпуса из Blender: имя объекта → меш (общие для всех досок).
+const KIT_PATH := "res://assets/board/board.glb"
+## Подписи лежат на верхней грани планки (верх планки 0.135, клетки 0.1).
+const LABEL_LIFT := 0.04
+const LABEL_OFFSET := 0.66
+## Знак архива на передней планке (модель 0.62 × 0.3) — между подписями d и e.
+const EMBLEM_SCALE := 0.92
+const RAIL_TOP := 0.135
+static var _kit := {}
+static var _bed_mat: StandardMaterial3D
 
 
 ## Строит доску. p_letters — подписи вертикалей (по умолчанию a, b, c...).
@@ -58,59 +73,130 @@ func build(p_files: int, p_ranks: int, p_letters: PackedStringArray = PackedStri
 	rift_gap = 0.0
 	_barrier_node = null
 	_barrier_sq = ChessMove.NO_SQUARE
+	_rift_light = null
 
-	# Этап 6А: светлые клетки — пожелтевшая кость с разводами, тёмные —
-	# морёное дерево цвета глубокой воды; рамка — потемневшая латунь.
-	var light_mat := StandardMaterial3D.new()
-	light_mat.albedo_color = Color(0.86, 0.77, 0.58)
-	light_mat.roughness = 0.62
-	light_mat.albedo_texture = _stain_tex(3)
-	var dark_mat := StandardMaterial3D.new()
-	dark_mat.albedo_color = Color(0.25, 0.33, 0.33)
-	dark_mat.roughness = 0.5
-	dark_mat.albedo_texture = _stain_tex(8)
-	var frame_mat := StandardMaterial3D.new()
-	frame_mat.albedo_color = Color(0.55, 0.4, 0.19)
-	frame_mat.metallic = 0.85
-	frame_mat.roughness = 0.38
-	frame_mat.rim_enabled = true
-	frame_mat.rim = 0.2
-
+	# Корпус — ритуальный артефакт архива: детали из Blender
+	# (tools/blender/props/board.py → assets/board/board.glb).
 	var w := files * SQUARE
 	var d := ranks * SQUARE
-	# Рамка из двух половин: при расколе они расходятся вместе с клетками.
+	var near_y := ranks - 1 if view_from_black else 0  # горизонталь у камеры
+	var far_y := 0 if view_from_black else ranks - 1
+	_rift_parts.clear()
+	# Тёмное ложе под плитками: видно в стыках. Две половины — для раскола.
 	for half in 2:
-		var frame := MeshInstance3D.new()
-		var fm := BoxMesh.new()
-		fm.size = Vector3(w + 0.7, 0.16, d / 2.0 + 0.35)
-		frame.mesh = fm
-		frame.material_override = frame_mat
-		frame.name = "Frame" if half == 0 else "FrameFar"
-		add_child(frame)
-		# Ближняя (y < 4) и дальняя половины в координатах доски.
-		var y_ref := 0 if half == 0 else ranks - 1
-		var z0 := ((d / 2.0 + 0.35) / 2.0) * (1.0 if half == 0 else -1.0)
-		_track(frame, Vector3(0, 0, z0 * _facing()), y_ref)
-	# Тёмная вода в щели раскола (видна, только когда половины разошлись).
+		var bed := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(w, 0.13, d / 2.0)
+		bed.mesh = bm
+		bed.material_override = _bed_material()
+		bed.name = "Bed" if half == 0 else "BedFar"
+		add_child(bed)
+		var zb := d / 4.0 * (1.0 if half == 0 else -1.0)
+		_track(bed, Vector3(0, 0.005, zb), near_y if half == 0 else far_y)
+	# Планки вдоль вертикалей (ближняя и дальняя) — по отрезку на клетку.
+	for x in files:
+		var px := (x - (files - 1) / 2.0) * SQUARE
+		for far in [false, true]:
+			var seg := _kit_instance(_rail_variant(x, far))
+			seg.name = "Rail%s%d" % ["Far" if far else "Near", x]
+			seg.rotation.y = PI if far else 0.0
+			_track(seg, Vector3(px, 0, -d / 2.0 if far else d / 2.0), far_y if far else near_y)
+	# Боковые планки — по отрезку на горизонталь, уходят со своей половиной.
+	for y in ranks:
+		var pz := square_to_world(Vector2i(0, y)).z
+		for right in [false, true]:
+			var seg := _kit_instance(_rail_variant(y + 3, right))
+			seg.name = "Rail%s%d" % ["Right" if right else "Left", y]
+			seg.rotation.y = PI / 2.0 if right else -PI / 2.0
+			_track(seg, Vector3(w / 2.0 if right else -w / 2.0, 0, pz), y)
+	# Углы с латунными накладками.
+	for c in 4:
+		var corner := _kit_instance("Corner")
+		corner.name = "Corner%d" % c
+		var right := c == 1 or c == 2
+		var far := c >= 2
+		corner.rotation.y = [0.0, PI / 2.0, PI, -PI / 2.0][c]
+		_track(corner, Vector3(w / 2.0 if right else -w / 2.0, 0, -d / 2.0 if far else d / 2.0), far_y if far else near_y)
+	# Знак архива — на передней планке, в центре между подписями вертикалей.
+	var emblem := _kit_instance("Emblem")
+	emblem.name = "Emblem"
+	emblem.scale = Vector3.ONE * EMBLEM_SCALE
+	_track(emblem, Vector3(0, RAIL_TOP * (1.0 - EMBLEM_SCALE), d / 2.0 + LABEL_OFFSET - 0.5), near_y)
+	# Открытые торцы на линии раскола: видны, только пока половины разошлись.
+	var white_last := ChessGame.RIFT_RANK - 1
+	var line_z := (square_to_world(Vector2i(0, white_last)).z + square_to_world(Vector2i(0, ChessGame.RIFT_RANK)).z) / 2.0
+	for white_half in [true, false]:
+		var ref := white_last if white_half else ChessGame.RIFT_RANK
+		# Сторона половины относительно линии (к камере +1).
+		var side := signf(square_to_world(Vector2i(0, ref)).z - line_z)
+		for x in files:
+			var face := _kit_instance("RiftFace")
+			face.name = "RiftFace%s%d" % ["W" if white_half else "B", x]
+			# Лицо торца смотрит в щель (от своей половины).
+			face.rotation.y = PI if side > 0 else 0.0
+			_track(face, Vector3((x - (files - 1) / 2.0) * SQUARE, 0, line_z + side * 0.016), ref)
+			_rift_parts.append(face)
+		for right in [false, true]:
+			var cap := _kit_instance("RailEnd")
+			cap.name = "RailEnd%s%s" % ["W" if white_half else "B", "R" if right else "L"]
+			# Профиль наружу, плоскость торца — поперёк планки, лицо в щель.
+			var b := Basis(Vector3.UP, PI / 2.0 if right else -PI / 2.0)
+			# Без отражения лицо левого торца смотрит от камеры, правого — к ней.
+			if (1.0 if right else -1.0) != -side:
+				b = b * Basis.from_scale(Vector3(-1, 1, 1))
+			cap.basis = b
+			_track(cap, Vector3(w / 2.0 if right else -w / 2.0, 0, line_z + side * 0.011), ref)
+			_rift_parts.append(cap)
+	# Слабое свечение из щели.
+	_rift_light = OmniLight3D.new()
+	_rift_light.name = "RiftGlow"
+	_rift_light.light_color = Color(0.35, 0.9, 0.95)
+	_rift_light.light_energy = 0.0
+	_rift_light.omni_range = 2.6
+	_rift_light.visible = false
+	add_child(_rift_light)
+	# Глубина щели: почти чёрная вода с тонкой светящейся жилой посередине.
 	_water = MeshInstance3D.new()
 	_water.name = "RiftWater"
 	var wm := BoxMesh.new()
-	wm.size = Vector3(w + 0.6, 0.04, 1.0)
+	wm.size = Vector3(w + 0.8, 0.02, 1.0)
 	_water.mesh = wm
 	var water_mat := StandardMaterial3D.new()
-	water_mat.albedo_color = Color(0.02, 0.07, 0.1)
-	water_mat.metallic = 0.6
-	water_mat.roughness = 0.08
+	water_mat.albedo_color = Color(0.008, 0.02, 0.026)
+	water_mat.metallic = 0.5
+	water_mat.roughness = 0.1
 	water_mat.emission_enabled = true
-	water_mat.emission = Color(0.05, 0.3, 0.35)
-	water_mat.emission_energy_multiplier = 0.35
+	water_mat.emission = Color(0.04, 0.16, 0.18)
+	water_mat.emission_energy_multiplier = 0.6
 	_water.material_override = water_mat
-	_water.position = Vector3(0, -0.06, 0)
+	_water.position = Vector3(0, -0.05, 0)
 	_water.visible = false
 	add_child(_water)
+	var vein := MeshInstance3D.new()
+	vein.name = "RiftVein"
+	var vm := BoxMesh.new()
+	vm.size = Vector3(w + 0.6, 0.012, 0.05)
+	vein.mesh = vm
+	var vein_mat := StandardMaterial3D.new()
+	vein_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	vein_mat.albedo_color = Color(0.45, 0.95, 1.0)
+	vein.material_override = vein_mat
+	# Жила — дочерний узел воды; масштаб воды по Z её не растягивает.
+	vein.position = Vector3(0, 0.012, 0)
+	_water.add_child(vein)
+	_vein = vein
+	for p in _rift_parts:
+		p.visible = false
 
-	var sq_mesh := BoxMesh.new()
-	sq_mesh.size = Vector3(SQUARE, 0.04, SQUARE)
+	for x in files:
+		for y in ranks:
+			var s := Vector2i(x, y)
+			var light := (x + y) % 2 == 1
+			var tile := _kit_instance(("TileBone%d" if light else "TileStone%d") % _tile_variant(x, y))
+			tile.name = "Tile%d_%d" % [x, y]
+			tile.rotation.y = PI / 2.0 * ((x * 5 + y * 3) % 4)
+			_track(tile, square_to_world(s), y)
+
 	var mark_mesh := PlaneMesh.new()
 	mark_mesh.size = Vector2(SQUARE * 0.96, SQUARE * 0.96)
 	var dot_mesh := CylinderMesh.new()
@@ -120,11 +206,6 @@ func build(p_files: int, p_ranks: int, p_letters: PackedStringArray = PackedStri
 	for x in files:
 		for y in ranks:
 			var s := Vector2i(x, y)
-			var mi := MeshInstance3D.new()
-			mi.mesh = sq_mesh
-			mi.material_override = light_mat if (x + y) % 2 == 1 else dark_mat
-			add_child(mi)
-			_track(mi, square_to_world(s) + Vector3(0, -0.02, 0), y)
 			var mark := MeshInstance3D.new()
 			mark.mesh = mark_mesh
 			mark.visible = false
@@ -142,13 +223,52 @@ func build(p_files: int, p_ranks: int, p_letters: PackedStringArray = PackedStri
 	var near_rank := ranks - 1 if view_from_black else 0
 	var left_file := files - 1 if view_from_black else 0
 	for x in files:
-		_track(_label(letters[x] if x < letters.size() else char(97 + x), Vector3.ZERO), square_to_world(Vector2i(x, near_rank)) + Vector3(0, 0.09, 0.6), near_rank)
+		_track(_label(letters[x] if x < letters.size() else char(97 + x), Vector3.ZERO), square_to_world(Vector2i(x, near_rank)) + Vector3(0, LABEL_LIFT, LABEL_OFFSET), near_rank)
 	for y in ranks:
-		_track(_label(str(y + 1), Vector3.ZERO), square_to_world(Vector2i(left_file, y)) + Vector3(-0.6, 0.09, 0), y)
+		_track(_label(str(y + 1), Vector3.ZERO), square_to_world(Vector2i(left_file, y)) + Vector3(-LABEL_OFFSET, LABEL_LIFT, 0), y)
 
 	_pieces_root = Node3D.new()
 	_pieces_root.name = "Pieces"
 	add_child(_pieces_root)
+
+
+static func _kit_mesh(part: String) -> Mesh:
+	if _kit.is_empty():
+		var scene := load(KIT_PATH) as PackedScene
+		var inst := scene.instantiate()
+		for n in inst.find_children("*", "MeshInstance3D", true, false):
+			_kit[String(n.name)] = (n as MeshInstance3D).mesh
+		inst.free()
+	return _kit.get(part)
+
+
+func _kit_instance(part: String) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = _kit_mesh(part)
+	add_child(mi)
+	return mi
+
+
+## Вариант отрезка планки: два рисунка дерева вперемешку.
+static func _rail_variant(i: int, far: bool) -> String:
+	return "RailA" if (i * 7 + (3 if far else 0)) % 5 < 3 else "RailB"
+
+
+## Вариант плитки: по устойчивой букве вертикали, чтобы при смене ширины
+## узор клеток не перескакивал.
+func _tile_variant(x: int, y: int) -> int:
+	var k := x
+	if x < letters.size() and letters[x].length() > 0:
+		k = letters[x].unicode_at(0)
+	return (k * 5 + y * 3 + (k * y) % 7) % 3
+
+
+static func _bed_material() -> StandardMaterial3D:
+	if _bed_mat == null:
+		_bed_mat = StandardMaterial3D.new()
+		_bed_mat.albedo_color = Color(0.035, 0.025, 0.02)
+		_bed_mat.roughness = 0.9
+	return _bed_mat
 
 
 ## Строит доску по партии (ширина и устойчивые буквы вертикалей).
@@ -201,38 +321,16 @@ func ghost_count() -> int:
 func _label(text: String, pos: Vector3) -> Label3D:
 	var l := Label3D.new()
 	l.text = text
-	l.font_size = 48
+	l.font_size = 46
 	l.pixel_size = 0.005
-	l.modulate = Color(0.98, 0.9, 0.7)
-	l.outline_size = 10
-	l.outline_modulate = Color(0.12, 0.07, 0.03)
+	# Костяная инкрустация на тёмном дереве планки.
+	l.modulate = Color(0.97, 0.88, 0.66)
+	l.outline_size = 9
+	l.outline_modulate = Color(0.06, 0.035, 0.02)
 	l.position = pos
 	l.rotation.x = -PI / 2.0
 	add_child(l)
 	return l
-
-
-## Лёгкие разводы на клетках (шум вокруг 1.0, чтобы цвет не темнел).
-static var _stains := {}
-
-
-static func _stain_tex(seed: int) -> Texture2D:
-	if _stains.has(seed):
-		return _stains[seed]
-	var n := FastNoiseLite.new()
-	n.seed = seed
-	n.frequency = 0.03
-	var t := NoiseTexture2D.new()
-	t.width = 64
-	t.height = 64
-	t.seamless = true
-	t.noise = n
-	var g := Gradient.new()
-	g.set_color(0, Color(0.82, 0.82, 0.82))
-	g.set_color(1, Color(1.0, 1.0, 1.0))
-	t.color_ramp = g
-	_stains[seed] = t
-	return t
 
 
 func _facing() -> float:
@@ -362,9 +460,18 @@ func set_rift_gap(gap: float) -> void:
 			n.position.z += _side_offset(white_half, rift_gap) - _side_offset(white_half, old)
 	if _barrier_node != null and is_instance_valid(_barrier_node):
 		_barrier_node.position = square_to_world(_barrier_sq)
+	for p in _rift_parts:
+		if is_instance_valid(p):
+			p.visible = rift_gap > 0.01
+	if _rift_light != null:
+		_rift_light.visible = rift_gap > 0.01
+		_rift_light.light_energy = clampf(rift_gap / RIFT_GAP, 0.0, 1.0) * 3.0
+		_rift_light.position = Vector3(0, -0.02, ((ranks / 2.0 - ChessGame.RIFT_RANK) * SQUARE) * _facing() - rift_gap / 2.0)
 	if _water != null:
 		_water.visible = rift_gap > 0.01
 		_water.scale = Vector3(1, 1, maxf(rift_gap, 0.001))
+		if _vein != null:
+			_vein.scale = Vector3(1, 1, 1.0 / maxf(rift_gap, 0.001))
 		_water.position.z = ((ranks / 2.0 - ChessGame.RIFT_RANK) * SQUARE) * _facing() - rift_gap / 2.0
 
 

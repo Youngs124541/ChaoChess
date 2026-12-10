@@ -1869,6 +1869,11 @@ func _play_next_scripted() -> void:
 	if _play_match_step(u):
 		_play_next_scripted.call_deferred()
 		return
+	# "sel:e2" — выбрать фигуру без хода (кадр подсветки ходов).
+	if u.begins_with("sel:"):
+		click_square(view_game().square_from_name(u.get_slice(":", 1)))
+		_play_next_scripted.call_deferred()
+		return
 	# "hover:2" — навести мышь на вторую мини-карту открытой руки (кадры).
 	if u.begins_with("hover:"):
 		var faces := hud.visible_card_faces()

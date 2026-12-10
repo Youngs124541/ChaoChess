@@ -52,6 +52,19 @@ func _initialize() -> void:
 		if args.has("cuffed"):
 			g.set_cuffed(true)
 		item = g
+	elif args.has("board"):
+		# Доска без партии: --board=6|8|10 [--rift] [--cam=x,y,z --look=x,y,z]
+		var bv := BoardView.new()
+		root3d.add_child(bv)
+		var w := int(args["board"])
+		var letters: PackedStringArray = []
+		for x in w:
+			letters.append(char(97 + x - (w - 8) / 2) if x - (w - 8) / 2 >= 0 else "z")
+		bv.build(w, 8, letters)
+		if args.has("rift"):
+			bv.set_rift_gap(BoardView.RIFT_GAP)
+		item = bv
+		await process_frame
 	elif args.has("kind"):
 		var ip := ItemProp.make(int(args["kind"]))
 		root3d.add_child(ip)
@@ -79,6 +92,10 @@ func _initialize() -> void:
 	root3d.add_child(cam)
 	var dir := Basis.from_euler(Vector3(deg_to_rad(float(args.get("pitch", "-25"))), deg_to_rad(float(args.get("yaw", "30"))), 0)) * Vector3(0, 0, 1)
 	cam.look_at_from_position(center + dir * dist, center)
+	if args.has("cam"):
+		var c := (args["cam"] as String).split_floats(",")
+		var l := (args.get("look", "0,0,0") as String).split_floats(",")
+		cam.look_at_from_position(Vector3(c[0], c[1], c[2]), Vector3(l[0], l[1], l[2]))
 	for i in 8:
 		await process_frame
 	await RenderingServer.frame_post_draw
