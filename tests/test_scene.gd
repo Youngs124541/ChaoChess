@@ -123,7 +123,8 @@ func test_glove_contacts() -> void:
 				var thumb := glove.thumb_tip() - center
 				var closed := index.x * thumb.x < 0 and absf(index.y) < 0.02 and absf(thumb.y) < 0.02 \
 					and absf(index.length() - sample[3]) < 0.02 and absf(thumb.length() - sample[3]) < 0.02 \
-					and glove.to_global(Glove.HAND_OFFSET).y > center.y + 0.25
+					and glove.to_global(Glove.HAND_OFFSET).y > center.y + 0.25 \
+					and glove.finger_curl(1) > 0.8 and glove.finger_curl(2) > 0.8
 				if piece.position.y > a.y + 0.001:
 					lifted = true
 					stable = stable and closed and glove.position.distance_to(piece.position + grip.origin) < 0.001
@@ -147,21 +148,31 @@ func test_glove_contacts() -> void:
 		main._add_card_show(reveal, glove, ChaosGame.Card.BARRIER)
 		var back := false
 		var face := false
-		var fixed := true
-		var pivot := Vector3.ZERO
-		for i in 180:
+		var gripped := true
+		var reached := false
+		var released := false
+		var start_pivot := Vector3.ZERO
+		for i in 250:
 			if not reveal.custom_step(0.01):
 				break
 			if main.card_prop == null:
 				continue
 			var card: CardProp = main.card_prop
-			if not back:
-				pivot = card.global_position
 			var facing := card.global_basis.z.normalized().dot(main.camera.global_basis.z)
+			if glove.pose != Glove.Pose.PINCH:
+				reached = reached or (not back and facing < -0.8)
+				released = released or face
+				continue
+			if not back:
+				start_pivot = card.global_position
 			back = back or facing < -0.8
-			face = face or (back and facing > 0.99)
-			fixed = fixed and card.global_position.distance_to(pivot) < 0.001 and glove.to_global(glove.pinch_point()).distance_to(pivot) < 0.001
-		check(back and face and fixed, "card turns back to front around the pinch")
+			face = face or (back and facing > 0.99 and card.global_position.distance_to(start_pivot) > 0.5)
+			var finger := card.to_local(glove.index_tip())
+			var thumb := card.to_local(glove.thumb_tip())
+			gripped = gripped and finger.z < -0.04 and thumb.z > 0.04 \
+				and Vector2(finger.x, finger.y).length() < 0.001 and Vector2(thumb.x, thumb.y).length() < 0.001
+		check(reached and released, "card visible before grasp and after release")
+		check(back and face and gripped, "moving card stays between thumb and index throughout turn")
 		check(main.card_prop == null and glove.pose == Glove.Pose.OPEN, "card released")
 		reveal.kill()
 

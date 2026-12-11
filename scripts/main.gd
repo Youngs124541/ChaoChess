@@ -965,7 +965,7 @@ func _start_move_animation(m: ChessMove) -> void:
 	busy = true
 	hand_open = false
 	_clear_selection()
-	hud.hide_action()
+	_update_action()
 	board.clear_marks()
 	board.set_mark(m.from, BoardView.Mark.LAST_BLACK if m.piece < 0 else BoardView.Mark.LAST_WHITE)
 	hud.update_status(game, busy)
@@ -1167,40 +1167,76 @@ func _animate_glove_move(m: ChessMove) -> void:
 	t.tween_callback(_finish_move)
 
 
-## Перчатка поднимается над столом и коротко показывает сыгранную карту.
-func _add_card_show(t: Tween, glove: Glove, kind: int) -> void:
-	var side := -1.0 if glove == glove_left else 1.0
-	var show_pos := Vector3(side * 1.0, 3.05, 0.84)
-	var show_basis := _card_hand_basis(camera.global_basis * Basis(Vector3.UP, side * CARD_BACK_ANGLE), side)
-	t.tween_property(glove, "position", show_pos, glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	t.parallel().tween_property(glove, "quaternion", show_basis.get_rotation_quaternion(), glove_fly_time)
-	t.parallel().tween_method(glove.pinch, 0.0, 1.0, glove_fly_time)
-	t.tween_callback(glove.set_pose.bind(Glove.Pose.PINCH))
-	t.tween_callback(_spawn_card_prop.bind(kind, show_pos, glove))
-	t.tween_interval(0.12)
-	t.tween_method(_turn_card.bind(glove), side * CARD_BACK_ANGLE, 0.0, 0.32).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	t.tween_interval(card_show_time)
-	t.tween_callback(_remove_card_prop)
-	t.tween_method(glove.pinch, 1.0, 0.0, glove_grab_time)
-	t.tween_callback(glove.set_pose.bind(Glove.Pose.OPEN))
-
-
-const CARD_BACK_ANGLE := 2.8
 const CARD_SCALE := 1.85
 
 
-## В системе координат карты большой палец перед листом, указательный за ним.
-func _card_hand_basis(leaf: Basis, side: float) -> Basis:
-	var palm := Basis(-side * Vector3.BACK, Vector3.DOWN, -side * Vector3.RIGHT)
-	return leaf * Basis(Vector3.BACK, side * 1.16) * palm
+## Сначала видна рубашка. Раскрытые пальцы заходят сверху на угол,
+## зажимают его, затем кисть выносит карту к центру стола.
+func _add_card_show(t: Tween, glove: Glove, kind: int) -> void:
+	var side := -1.0 if glove.is_left else 1.0
+	var back := _card_frame(0.0, side)
+	var wrist := back * glove.card_grip
+	var approach := camera.global_basis * Vector3(-side * 0.34, 0.45, 0.0)
+	var release := _card_frame(1.0, side) * glove.card_grip
+	t.tween_callback(_deal_glove_card.bind(kind, side))
+	t.tween_method(_deal_motion.bind(side), 0.0, 1.0, glove_fly_time * 0.86).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	t.parallel().tween_property(glove, "global_position", wrist.origin + approach, glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	t.parallel().tween_property(glove, "quaternion", wrist.basis.get_rotation_quaternion(), glove_fly_time).set_trans(Tween.TRANS_SINE)
+	t.parallel().tween_method(glove.prepare_card, 0.0, 1.0, glove_fly_time)
+	t.tween_property(glove, "global_position", wrist.origin, 0.13).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	t.tween_method(glove.close_card, 0.0, 1.0, 0.12).set_trans(Tween.TRANS_SINE)
+	t.tween_interval(0.06)
+	t.tween_method(_turn_card.bind(glove, side), 0.0, 1.0, 0.48)
+	t.tween_interval(card_show_time)
+	t.tween_method(glove.close_card, 1.0, 0.0, glove_grab_time)
+	t.tween_method(_discard_card.bind(side), 0.0, 1.0, 0.20).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	t.parallel().tween_property(glove, "global_position", release.origin + camera.global_basis.y * 0.32, 0.13).set_trans(Tween.TRANS_SINE)
+	t.parallel().tween_method(glove.prepare_card, 1.0, 0.0, 0.20)
+	t.tween_callback(_remove_card_prop)
+	t.tween_callback(glove.set_pose.bind(Glove.Pose.OPEN))
 
 
-func _turn_card(angle: float, glove: Glove) -> void:
-	var leaf := camera.global_basis * Basis(Vector3.UP, angle)
-	var palm := _card_hand_basis(leaf, -1.0 if glove.is_left else 1.0)
-	var pivot := card_prop.global_position
-	glove.global_transform = Transform3D(palm, pivot - palm * glove.pinch_point())
-	card_prop.global_basis = leaf.scaled(Vector3.ONE * CARD_SCALE)
+func _deal_glove_card(kind: int, side: float) -> void:
+	_remove_card_prop()
+	card_prop = CardProp.make(kind)
+	add_child(card_prop)
+	for child: Node3D in card_prop.get_children():
+		child.position += Vector3(-side * 0.36, -0.59, 0)
+	_deal_motion(0.0, side)
+
+
+func _deal_motion(k: float, side: float) -> void:
+	var back := _card_frame(0.0, side)
+	var start := camera.to_global(Vector3(side * 2.45, 5.85, -11.0))
+	var tilt := Basis(Vector3.BACK, -side * 0.32 * (1.0 - k))
+	var size := lerpf(0.55, CARD_SCALE, k)
+	card_prop.global_transform = Transform3D((back.basis * tilt).scaled(Vector3.ONE * size), start.lerp(back.origin, k))
+
+
+## Точка зажима идёт по короткой дуге, поворот чуть отстаёт от подъёма.
+func _card_frame(k: float, side: float) -> Transform3D:
+	var travel := smoothstep(0.0, 1.0, k)
+	var turn := smoothstep(0.08, 0.95, k)
+	var arc := sin(PI * travel)
+	var pivot := Vector3(side * lerpf(1.5, 0.72, travel), 0.74 + 0.35 * travel + 0.46 * arc, -10.6 + 1.1 * travel)
+	var roll := side * (0.14 * (1.0 - travel) - 0.15 * arc)
+	var settle := 0.08 * sin(PI * smoothstep(0.74, 1.0, k))
+	var yaw := side * (2.82 * (1.0 - turn) - settle)
+	var leaf := Basis(Vector3.BACK, roll) * Basis(Vector3.UP, yaw)
+	return camera.global_transform * Transform3D(leaf, pivot)
+
+
+func _turn_card(k: float, glove: Glove, side: float) -> void:
+	var frame := _card_frame(k, side)
+	glove.global_transform = frame * glove.card_grip
+	card_prop.global_transform = frame.scaled_local(Vector3.ONE * CARD_SCALE)
+
+
+func _discard_card(k: float, side: float) -> void:
+	var frame := _card_frame(1.0, side)
+	frame.origin += camera.global_basis * Vector3(-side * 0.8, -1.6, -0.6) * k
+	frame.basis *= Basis(Vector3.BACK, -side * 0.42 * k)
+	card_prop.global_transform = frame.scaled_local(Vector3.ONE * CARD_SCALE * (1.0 - 0.99 * k))
 
 
 ## Предмет в действии. glove == null — ход игрока: предмет появляется над
@@ -1493,17 +1529,10 @@ func _drop_item_prop() -> void:
 	item_prop = null
 
 
-func _spawn_card_prop(kind: int, at: Vector3, holder: Glove = null) -> void:
+func _spawn_card_prop(kind: int, at: Vector3) -> void:
 	_remove_card_prop()
 	card_prop = CardProp.make(kind)
 	add_child(card_prop)
-	if holder != null:
-		var side := -1.0 if holder.is_left else 1.0
-		for child: Node3D in card_prop.get_children():
-			child.position += Vector3(-side * 0.36, -0.59, 0)
-		card_prop.global_position = holder.to_global(holder.pinch_point())
-		_turn_card(side * CARD_BACK_ANGLE, holder)
-		return
 	card_prop.position = at + Vector3(-signf(at.x) * 0.9, -0.55, 0.7)
 	card_prop.look_at(camera.global_position, Vector3.UP, true)
 	card_prop.scale = Vector3.ONE * 0.3

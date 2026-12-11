@@ -135,20 +135,32 @@ func set_pose(p: int) -> void:
 				_curl_finger(i, 0.5 + 0.06 * i)
 			_curl_thumb(0.25)
 		Pose.PINCH:
-			pinch(1.0)
+			close_card(1.0)
 		_:
 			set_grip(0.0)
 
 
 const REACH := Vector3(0.06, 0.65, 0.78)
-const LITTLE_REACH := Vector3(-0.25, 0.22, 0.42)
+## Кисть относительно зажатого угла в локальных координатах карты.
+var card_grip: Transform3D
 
 
-func pinch(k: float) -> void:
-	_bend(0, CURL_OPEN.lerp(Vector3(1.02, 1.14, 0.6), k))
-	_curl_finger(1, 0.55 * k)
-	_curl_finger(2, 0.72 * k)
-	_opposition(lerpf(0.85, 1.13, k), lerpf(0.32, 0.70, k), lerpf(0.08, 0.55, k))
+## Указательный (Finger0, сосед большого) идёт за лист, большой — перед ним.
+## Два свободных пальца остаются согнутыми у ладони.
+func prepare_card(k: float) -> void:
+	_card_fingers(k, k)
+
+
+func _card_fingers(k: float, opening: float) -> void:
+	var index := Vector3(0.48, 1.05, 0.72).lerp(Vector3(0.28, 0.72, 0.59), opening)
+	_bend(0, CURL_OPEN.lerp(index, k))
+	_opposition(lerpf(0.85, 0.60, k), lerpf(0.32, 0.68 + opening * 0.23, k), lerpf(0.08, 0.26, k))
+	_tuck_fingers(k)
+
+
+func close_card(k: float) -> void:
+	_card_fingers(1.0, 1.0 - k)
+	pose = Pose.PINCH if k >= 1.0 else Pose.OPEN
 
 
 func index_tip() -> Vector3:
@@ -242,7 +254,15 @@ func _measure_grips() -> void:
 		FingerLink.new(_thumb[1], 1.7),
 	]
 	var side := -1.0 if is_left else 1.0
-	var forward := Vector3(0, 0.42, 0.91).normalized()
+	_card_fingers(1.0, 0.0)
+	var pinch := pinch_point()
+	var pinch_axis := (to_local(thumb_tip()) - pinch).normalized()
+	var palm := Basis(-side * Vector3.BACK, Vector3.DOWN, -side * Vector3.RIGHT)
+	var align := Basis(Quaternion(pinch_axis, -side * Vector3.RIGHT))
+	var card_basis := Basis(Vector3.BACK, side * 0.86) * palm * align
+	card_grip = Transform3D(card_basis, -(card_basis * pinch))
+
+	var forward := Vector3(0, 0.32, 0.95).normalized()
 	var x := Vector3.RIGHT * side
 	var target := Basis(Vector3.UP, -side * 0.13) * Basis(x, forward.cross(x), forward)
 	for kind in PIECE_GRIP:
@@ -274,13 +294,17 @@ func _opposition(yaw: float, pitch: float, bend: float) -> void:
 	_thumb[1].basis = _rest[_thumb[1]] * Basis(Vector3.RIGHT, bend)
 
 
-## Средний палец поджат за указательным, мизинец слегка оттопырен.
+func _tuck_fingers(k: float) -> void:
+	_curl_finger(1, 0.86 * k)
+	_curl_finger(2, 0.95 * k)
+
+
+## Только указательный и большой движутся к фигуре.
 func wrap_piece(k: float, kind: int) -> void:
 	_stretch(1.0)
 	var grip: Array = PIECE_GRIP[kind]
 	_bend(0, REACH.lerp(grip[1], k))
-	_curl_finger(1, lerpf(0.53, 0.72, k))
-	_bend(2, LITTLE_REACH.lerp(Vector3(-0.18, 0.35, 0.70), k))
+	_tuck_fingers(1.0)
 	var thumb := Vector2(2.1, -0.64).lerp(grip[2], k)
 	_opposition(-0.2 * k, thumb.x, thumb.y)
 
@@ -288,8 +312,7 @@ func wrap_piece(k: float, kind: int) -> void:
 func reach(k: float) -> void:
 	_stretch(k)
 	_bend(0, CURL_OPEN.lerp(REACH, k))
-	_curl_finger(1, 0.53 * k)
-	_bend(2, CURL_OPEN.lerp(LITTLE_REACH, k))
+	_tuck_fingers(k)
 	_opposition(lerpf(0.85, 0.0, k), lerpf(0.32, 2.1, k), lerpf(0.08, -0.64, k))
 
 
