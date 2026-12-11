@@ -204,10 +204,10 @@ func finger_curl(i: int) -> float:
 const PIECE_GRIP := {
 	ChessGame.PAWN: [0.52, Vector3(0.12, 0.96, 1.12), Vector2(1.70, -0.78)],
 	ChessGame.KNIGHT: [0.72, Vector3(0.23, 0.99, 1.14), Vector2(1.71, -0.78)],
-	ChessGame.BISHOP: [0.75, Vector3(0.12, 0.96, 1.12), Vector2(1.70, -0.78)],
-	ChessGame.ROOK: [0.63, Vector3(-0.04, 0.78, 0.88), Vector2(1.91, -0.72)],
+	ChessGame.BISHOP: [0.78, Vector3(0.12, 0.96, 1.12), Vector2(1.70, -0.78)],
+	ChessGame.ROOK: [0.646, Vector3(-0.04, 0.78, 0.88), Vector2(1.91, -0.72)],
 	ChessGame.QUEEN: [0.85, Vector3(0, 0.88, 1.05), Vector2(1.83, -0.76)],
-	ChessGame.KING: [1.07, Vector3(0.25, 1.03, 1.15), Vector2(1.71, -0.78)],
+	ChessGame.KING: [1.095, Vector3(0.25, 1.03, 1.15), Vector2(1.71, -0.78)],
 }
 var _piece_grips := {}
 

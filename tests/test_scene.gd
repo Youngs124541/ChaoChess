@@ -83,6 +83,7 @@ func run_async(p_tree: SceneTree) -> void:
 	main.initial_mode = ChaosMatch.Mode.TWO_PLAYERS  # этапы 1–4: локальная игра вдвоём
 	tree.root.add_child(main)
 	await frames(3)
+	test_piece_geometry()
 	test_glove_contacts()
 	await test_picking_edges()
 	await test_click_move_and_glove()
@@ -94,6 +95,23 @@ func run_async(p_tree: SceneTree) -> void:
 	main.queue_free()
 	await frames(2)
 
+
+## Проверяем реальные границы сеток, которыми пользуются молоток и луч выбора.
+func test_piece_geometry() -> void:
+	var shapes := {}
+	for square in main.board.pieces:
+		var piece: Node3D = main.board.piece_node(square)
+		var kind := absi(piece.get_meta("piece"))
+		var mesh: Mesh = piece.get_node("Carving").mesh
+		var bounds := mesh.get_aabb()
+		check(is_zero_approx(bounds.position.y) and absf(bounds.end.y - PieceFactory.height_of(kind)) < 0.001,
+			"base and contact height match the carving on %s" % square)
+		check(shapes.get(kind, mesh) == mesh, "both sides share the mesh for %d" % kind)
+		shapes[kind] = mesh
+		var top: Vector3 = main._hammer_contact(square)
+		check(absf(top.y - piece.global_position.y - bounds.end.y - 0.02) < 0.001,
+			"hammer clearance on %s" % square)
+	check(shapes.size() == 6, "six different carvings at the start")
 
 ## Проходим один и тот же Tween малыми шагами независимо от частоты кадров.
 func test_glove_contacts() -> void:
@@ -331,6 +349,15 @@ func test_promotion_choice() -> void:
 	await wait_animation()
 	check(main.game.piece_at(sq("b1")) == -ChessGame.QUEEN, "glove promotes to queen")
 	check(layout_matches(), "layout after black promotion")
+	for kind in [ChessGame.ROOK, ChessGame.BISHOP]:
+		main.load_test_position(7)
+		click_piece(sq("a7"))
+		click_sq(sq("b8"))
+		main.hud.promotion_chosen.emit(kind)
+		await wait_animation()
+		var promoted: Node3D = main.board.piece_node(sq("b8"))
+		check(promoted.get_meta("piece") == kind and layout_matches(), "promotion mesh %d" % kind)
+		check(main.screen_to_square(piece_screen(sq("b8"))) == sq("b8"), "pick promoted piece %d" % kind)
 
 
 func test_restart_mid_animation() -> void:

@@ -7,9 +7,6 @@ extends Node3D
 
 const SQUARE := 1.0
 const TOP_Y := 0.1  # высота поверхности клеток
-## Радиус цилиндра попадания по фигуре: уже основания (0.36), чтобы клик по
-## видимой части клетки за фигурой попадал в клетку, а не в фигуру.
-const PICK_RADIUS := 0.22
 
 enum Mark { NONE, SELECTED, MOVE, CAPTURE, LAST_WHITE, LAST_BLACK, CHECK, PREVIEW_ADD, CANDIDATE, PENDING,
 	HAMMER_OFFER, HAMMER_TARGET, FROZEN, BARRIER }
@@ -429,7 +426,7 @@ func pick_square(origin: Vector3, dir: Vector3) -> Vector2i:
 		var node: Node3D = pieces[s]
 		if not is_instance_valid(node) or not node.visible:
 			continue
-		var t := _ray_cylinder(origin, dir, node.global_position, PICK_RADIUS, PieceFactory.height_of(absi(node.get_meta("piece"))) * 0.95)
+		var t := PieceFactory.ray_distance(node, origin, dir)
 		if t < best_t:
 			best_t = t
 			best = s
@@ -441,35 +438,6 @@ func pick_square(origin: Vector3, dir: Vector3) -> Vector2i:
 	if t_plane < 0:
 		return ChessMove.NO_SQUARE
 	return world_to_square(to_local(origin + dir * t_plane))
-
-
-static func _ray_cylinder(o: Vector3, d: Vector3, base: Vector3, r: float, h: float) -> float:
-	# Вертикальный цилиндр: пересечение в плоскости XZ + проверка высоты.
-	var ox := o.x - base.x
-	var oz := o.z - base.z
-	var a := d.x * d.x + d.z * d.z
-	if a < 1e-8:
-		return INF
-	var b := 2.0 * (ox * d.x + oz * d.z)
-	var c := ox * ox + oz * oz - r * r
-	var disc := b * b - 4.0 * a * c
-	if disc < 0:
-		return INF
-	var sq := sqrt(disc)
-	for t in [(-b - sq) / (2.0 * a), (-b + sq) / (2.0 * a)]:
-		if t > 0:
-			var y: float = o.y + d.y * t - base.y
-			if y >= 0.0 and y <= h:
-				return t
-	# Луч может войти через верхнюю крышку.
-	if absf(d.y) > 1e-6:
-		var tc := (base.y + h - o.y) / d.y
-		if tc > 0:
-			var px := ox + d.x * tc
-			var pz := oz + d.z * tc
-			if px * px + pz * pz <= r * r:
-				return tc
-	return INF
 
 
 # --- Раскол и преграда (этап 6А) ---------------------------------------------------

@@ -434,3 +434,28 @@ godot --headless --editor --import
 godot --path . -s tools/render_card_portraits.gd -- BARRIER
 godot --headless --editor --import
 ```
+
+## Фигуры приморского архива
+
+В Godot 4.7.2 откройте проект и запустите главную сцену. При первом создании
+каждого типа `scripts/scene/piece_factory.gd` строит одну сетку для обоих цветов.
+После правки профиля перезапустите сцену для пересборки. Материалы и патину
+задаёт `scripts/scene/archive_piece.gdshader`. Координаты отсчитываются от
+центра основания в единицах клетки. При изменении высоты сверьте `HEIGHTS`,
+положение пальцев в `Glove.PIECE_GRIP` и удар молотка.
+
+Для проверки на чистой копии выполните из корня проекта следующие команды.
+
+```sh
+godot --headless --editor --import
+godot --resolution 1280x720 -- --mode=solo --seed=4 --shot-ms=1500 --screenshot=screenshots/archive_start.png
+godot --resolution 1920x1080 -s tools/godot/piece_preview.gd -- pieces
+godot --resolution 1280x720 -s tools/godot/piece_preview.gd -- black
+godot --resolution 1280x720 -s tools/godot/piece_preview.gd -- pawn
+godot --resolution 1280x720 -s tools/godot/piece_preview.gd -- knight
+godot --resolution 1280x720 -s tools/godot/piece_preview.gd -- king
+godot --headless -s tests/run_tests.gd
+```
+
+Крупные планы захвата используют штатную анимацию переноса с остановкой
+в верхней точке дуги. Кадры сохраняются в `screenshots/archive_*.png`.
