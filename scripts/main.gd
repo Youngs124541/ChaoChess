@@ -1524,19 +1524,18 @@ func _add_glove_carry(t: Tween, glove: Glove, from: Vector2i, to: Vector2i, m: C
 	var gap := BoardView.RIFT_GAP if m != null and m.card_kind == ChaosGame.Card.RIFT else board.rift_gap
 	var a := board.square_to_world(from, gap)
 	var b := board.square_to_world(to, gap)
-	# Хват сбоку-сзади: ладонь к игроку, пальцы обхватывают шею фигуры
-	# спереди на высоте, подобранной под её вид (Glove.grip_transform).
+	# Опускаем раскрытые пальцы по обе стороны навершия.
 	var grip_tf := glove.grip_transform(kind)
 	var grip := grip_tf.origin
 	var grip_q := grip_tf.basis.get_rotation_quaternion()
-	var approach := grip + Vector3(0, 0.52, -0.36)
+	var approach := grip + Vector3(0, 0.42, -0.10)
 	t.tween_property(glove, "position", a + approach, glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	t.parallel().tween_property(glove, "quaternion", grip_q, glove_fly_time)
 	t.parallel().tween_method(glove.reach, 1.0 if m == null else 0.0, 1.0, glove_fly_time)
 	t.tween_property(glove, "position", a + grip, glove_grab_time * 1.4).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	t.tween_method(glove.wrap_piece.bind(kind), 0.0, 1.0, glove_grab_time * 1.6).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	t.tween_method(glove.wrap_piece.bind(kind), 0.0, 1.0, glove_grab_time * 2.0).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	t.tween_callback(_arm_item_shot.bind("grab"))
-	t.tween_interval(0.055)
+	t.tween_interval(0.075)
 	# Общая траектория: вертикальные взлёт и посадка, без скольжения в хвате.
 	var duration := carry_time + minf(0.12, maxf(0, a.distance_to(b) - 2.0) * 0.035)
 	t.tween_method(func(k: float):

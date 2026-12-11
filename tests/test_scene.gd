@@ -98,7 +98,8 @@ func run_async(p_tree: SceneTree) -> void:
 ## Проходим один и тот же Tween малыми шагами независимо от частоты кадров.
 func test_glove_contacts() -> void:
 	for glove: Glove in [main.glove_left, main.glove_right]:
-		for sample in [["a7", "a5"], ["b8", "c6"], ["d8", "h4"]]:
+		# Высота контакта и расстояние от оси фигуры до центра подушечки.
+		for sample in [["a7", "a5", 0.52, 0.22], ["b8", "c6", 0.72, 0.19], ["d8", "h4", 0.85, 0.29]]:
 			main.load_test_position(1)
 			glove.idle = false
 			var start := sq(sample[0])
@@ -117,7 +118,12 @@ func test_glove_contacts() -> void:
 			for i in 200:
 				if not t.custom_step(0.01):
 					break
-				var closed := glove.finger_curl(1) > 0.3 and glove.index_tip().y < piece.position.y + 0.4
+				var center: Vector3 = piece.position + Vector3.UP * sample[2]
+				var index := glove.index_tip() - center
+				var thumb := glove.thumb_tip() - center
+				var closed := index.x * thumb.x < 0 and absf(index.y) < 0.02 and absf(thumb.y) < 0.02 \
+					and absf(index.length() - sample[3]) < 0.02 and absf(thumb.length() - sample[3]) < 0.02 \
+					and glove.to_global(Glove.HAND_OFFSET).y > center.y + 0.25
 				if piece.position.y > a.y + 0.001:
 					lifted = true
 					stable = stable and closed and glove.position.distance_to(piece.position + grip.origin) < 0.001
@@ -126,8 +132,16 @@ func test_glove_contacts() -> void:
 				elif closed and piece.position.is_equal_approx(b):
 					after = true
 			check(before and lifted and after and stable, "contact before lift, rigid carry and landing " + sample[0])
-			check(glove.finger_curl(1) < 0.0, "open after landing " + sample[0])
+			check(glove.index_tip().distance_to(glove.thumb_tip()) > 2.0 * sample[3] + 0.1, "open after landing " + sample[0])
 			t.kill()
+		glove.set_pose(Glove.Pose.OPEN)
+		var relaxed := glove.to_local(glove.index_tip())
+		var relaxed_thumb := glove.to_local(glove.thumb_tip())
+		glove.wrap_piece(1.0, ChessGame.PAWN)
+		main.load_test_position(1)
+		check(glove.to_local(glove.index_tip()).distance_to(relaxed) < 0.001 and \
+			glove.to_local(glove.thumb_tip()).distance_to(relaxed_thumb) < 0.001, "reset restores finger lengths")
+		glove.idle = false
 		var reveal := main.create_tween()
 		reveal.pause()
 		main._add_card_show(reveal, glove, ChaosGame.Card.BARRIER)
