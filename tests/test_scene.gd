@@ -102,7 +102,13 @@ func test_piece_geometry() -> void:
 	for square in main.board.pieces:
 		var piece: Node3D = main.board.piece_node(square)
 		var kind := absi(piece.get_meta("piece"))
-		var mesh: Mesh = piece.get_node("Carving").mesh
+		var carving: MeshInstance3D = piece.get_node("Carving")
+		if kind == ChessGame.KNIGHT:
+			var opposite: Vector3 = main.board.square_to_world(Vector2i(square.x, 7 - square.y))
+			var facing := piece.basis * carving.basis * Vector3.LEFT
+			check(facing.dot(piece.position.direction_to(opposite)) > 0.999,
+				"knight on %s faces the opposite rank" % square)
+		var mesh: Mesh = carving.mesh
 		var bounds := mesh.get_aabb()
 		check(is_zero_approx(bounds.position.y) and absf(bounds.end.y - PieceFactory.height_of(kind)) < 0.001,
 			"base and contact height match the carving on %s" % square)

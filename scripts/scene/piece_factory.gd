@@ -39,8 +39,9 @@ static func create(piece: int) -> Node3D:
 	carving.mesh = _models[kind]
 	for i in carving.mesh.get_surface_count():
 		carving.set_surface_override_material(i, _material(piece > 0, i))
-	if kind == ChessGame.KNIGHT and piece < 0:
-		carving.rotation.y = PI
+	if kind == ChessGame.KNIGHT:
+		# Морда вырезана вдоль −X. Белые смотрят к восьмому ряду, чёрные к первому.
+		carving.rotation.y = -PI / 2.0 if piece > 0 else PI / 2.0
 	root.add_child(carving)
 	return root
 
