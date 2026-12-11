@@ -83,6 +83,7 @@ func run_async(p_tree: SceneTree) -> void:
 	main.initial_mode = ChaosMatch.Mode.TWO_PLAYERS  # этапы 1–4: локальная игра вдвоём
 	tree.root.add_child(main)
 	await frames(3)
+	test_glove_contacts()
 	await test_picking_edges()
 	await test_click_move_and_glove()
 	await test_spam_during_animation()
@@ -92,6 +93,63 @@ func run_async(p_tree: SceneTree) -> void:
 	await test_game_over_locks_input()
 	main.queue_free()
 	await frames(2)
+
+
+## Проходим один и тот же Tween малыми шагами независимо от частоты кадров.
+func test_glove_contacts() -> void:
+	for glove: Glove in [main.glove_left, main.glove_right]:
+		for sample in [["a7", "a5"], ["b8", "c6"], ["d8", "h4"]]:
+			main.load_test_position(1)
+			glove.idle = false
+			var start := sq(sample[0])
+			var end := sq(sample[1])
+			var piece: Node3D = main.board.piece_node(start)
+			var a := piece.position
+			var b: Vector3 = main.board.square_to_world(end)
+			var grip := glove.grip_transform(absi(piece.get_meta("piece")))
+			var t := main.create_tween()
+			t.pause()
+			main._add_glove_carry(t, glove, start, end, main.game.find_move(start, end))
+			var before := false
+			var after := false
+			var lifted := false
+			var stable := true
+			for i in 200:
+				if not t.custom_step(0.01):
+					break
+				var closed := glove.finger_curl(1) > 0.3 and glove.index_tip().y < piece.position.y + 0.4
+				if piece.position.y > a.y + 0.001:
+					lifted = true
+					stable = stable and closed and glove.position.distance_to(piece.position + grip.origin) < 0.001
+				elif closed and piece.position.is_equal_approx(a):
+					before = true
+				elif closed and piece.position.is_equal_approx(b):
+					after = true
+			check(before and lifted and after and stable, "contact before lift, rigid carry and landing " + sample[0])
+			check(glove.finger_curl(1) < 0.0, "open after landing " + sample[0])
+			t.kill()
+		var reveal := main.create_tween()
+		reveal.pause()
+		main._add_card_show(reveal, glove, ChaosGame.Card.BARRIER)
+		var back := false
+		var face := false
+		var fixed := true
+		var pivot := Vector3.ZERO
+		for i in 180:
+			if not reveal.custom_step(0.01):
+				break
+			if main.card_prop == null:
+				continue
+			var card: CardProp = main.card_prop
+			if not back:
+				pivot = card.global_position
+			var facing := card.global_basis.z.normalized().dot(main.camera.global_basis.z)
+			back = back or facing < -0.8
+			face = face or (back and facing > 0.99)
+			fixed = fixed and card.global_position.distance_to(pivot) < 0.001 and glove.to_global(glove.pinch_point()).distance_to(pivot) < 0.001
+		check(back and face and fixed, "card turns back to front around the pinch")
+		check(main.card_prop == null and glove.pose == Glove.Pose.OPEN, "card released")
+		reveal.kill()
 
 
 func test_picking_edges() -> void:

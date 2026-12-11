@@ -393,10 +393,11 @@ func rift_side_z(far: bool) -> float:
 	return (-1.0 if far else 1.0) * _facing() * g - g / 2.0
 
 
-func square_to_world(s: Vector2i) -> Vector3:
+## При планировании хода с «Расколом» зазор откроется до захвата фигуры.
+func square_to_world(s: Vector2i, gap: float = rift_gap) -> Vector3:
 	var facing := _facing()
 	return Vector3((s.x - (files - 1) / 2.0) * SQUARE * facing, TOP_Y,
-		((ranks - 1) / 2.0 - s.y) * SQUARE * facing + _gap_offset(s.y))
+		((ranks - 1) / 2.0 - s.y) * SQUARE * facing + _side_offset(s.y < ChessGame.RIFT_RANK, gap))
 
 
 func world_to_square(p: Vector3) -> Vector2i:

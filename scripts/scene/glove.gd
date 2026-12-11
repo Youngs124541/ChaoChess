@@ -21,7 +21,7 @@ const HAND_OFFSET := Vector3(0, 0.2, -0.52)
 ## Масштаб модели: перчатка не должна закрывать фигуру и клетку при ходе.
 const MODEL_SCALE := 1.1
 ## Углы сгиба фаланг (рад): раскрытая ладонь и сжатый кулак.
-const CURL_OPEN := [0.1, 0.08, 0.05]
+const CURL_OPEN := Vector3(0.1, 0.08, 0.05)
 const CURL_FIST := [1.42, 1.5, 1.15]
 ## Большой палец: поворот к ладони (вокруг вертикали руки) и сгиб.
 const THUMB_SWING_OPEN := -0.1
@@ -41,6 +41,8 @@ var idle := true
 var thinking := false
 
 var _time := 0.0
+var _think_time := 0.0
+var reaction := 0.0
 ## Шарниры пальцев: _joints[i] = [фаланга 1, 2, 3]; 0 — указательный.
 var _joints: Array = []
 var _thumb: Array[Node3D] = []
@@ -72,17 +74,19 @@ func _process(delta: float) -> void:
 	_time += delta
 	if not idle:
 		return
-	var bob := sin(_time * bob_speed) * bob_amplitude
+	var bob := sin(_time * bob_speed * (1.0 if is_left else 0.78)) * bob_amplitude
 	position = rest_position + Vector3(0, bob, 0)
 	rotation = rest_rotation + Vector3(sin(_time * bob_speed * 0.5) * 0.05, 0, sin(_time * bob_speed * 0.7) * 0.06)
+	rotation.z += reaction * (0.18 if is_left else -0.18)
 	if thinking:
+		_think_time += delta
 		# Раздумье: перчатка склоняется к доске, пальцы коротко перебирают
 		# по очереди (от мизинца к указательному), большой палец постукивает.
 		position += Vector3(0, 0.25, 0.35)
 		rotation.x += 0.25
 		for i in _joints.size():
 			var k := i if is_left else _joints.size() - 1 - i
-			_curl_finger(i, 0.12 + maxf(0.0, sin(_time * 9.0 - k * 0.9)) * 0.55)
+			_curl_finger(i, 0.12 + maxf(0.0, 1.0 - absf(fmod(_think_time, 1.15) - 0.14 - k * 0.085) / 0.14) * 0.55)
 		_curl_thumb(0.15 + maxf(0.0, sin(_time * 4.5 + 1.0)) * 0.3)
 	elif is_left:
 		# Левая лениво раскрывает пальцы волной и снова их расслабляет.
@@ -128,26 +132,33 @@ func set_pose(p: int) -> void:
 				_curl_finger(i, 0.5 + 0.06 * i)
 			_curl_thumb(0.25)
 		Pose.PINCH:
-			# Щепоть: указательный и большой сходятся, остальные поджаты.
-			_curl_finger(0, 0.9)
-			# Остальные веером: мультяшное «ой, смотрите».
-			for i in range(1, _joints.size()):
-				_curl_finger(i, 0.3 + 0.12 * i)
-			_curl_thumb(0.45)
+			pinch(1.0)
 		_:
 			set_grip(0.0)
+
+
+const REACH := Vector3(-0.22, 0.18, 0.15)
+
+
+func pinch(k: float) -> void:
+	_curl[0] = 0.72 * k
+	_bend(0, CURL_OPEN.lerp(Vector3(1.02, 1.14, 0.6), k))
+	_curl_finger(1, 0.55 * k)
+	_curl_finger(2, 0.72 * k)
+	_opposition(lerpf(0.85, 1.13, k), lerpf(0.32, 0.70, k), lerpf(0.08, 0.55, k))
+
+
+func index_tip() -> Vector3:
+	var index: Node3D = _joints[0][2]
+	return index.to_global(Vector3(0, 0, 0.125))
 
 
 ## Точка между кончиками большого и указательного пальцев (координаты
 ## перчатки) — сюда ложится угол показываемой карты.
 func pinch_point() -> Vector3:
-	var tips: Array[Vector3] = []
-	for pair in [["Finger0_3", 0.15], ["Thumb_2", 0.16]]:
-		var n := _model.find_child(pair[0], true, false) as Node3D
-		if n == null:
-			return Vector3(0, 0, 0.3)
-		tips.append(to_local(n.global_transform * Vector3(0, 0, float(pair[1]))))
-	return (tips[0] + tips[1]) / 2.0
+	var a := index_tip()
+	var b := _thumb[1].to_global(Vector3(0, 0, 0.135))
+	return to_local((a + b) * 0.5)
 
 
 ## Сгиб пальца i: k = 0 — раскрыт, 1 — кулак (продолжается за пределы).
@@ -176,54 +187,64 @@ func finger_curl(i: int) -> float:
 	return _curl[i] if i < _curl.size() else 0.0
 
 
-## Хват фигуры при переносе: кисть за фигурой, ладонь к игроку, пальцы
-## идут вбок и чуть вниз и обхватывают шею фигуры спереди (плоскость сгиба
-## почти горизонтальна, как у руки, взявшей бутылку). Голова и основание
-## фигуры остаются видны со штатной камеры.
-## Вид фигуры → [высота хвата над основанием, радиус фигуры на этой высоте].
-const PIECE_GRIP := {1: [0.4, 0.15], 2: [0.46, 0.2], 3: [0.54, 0.13], 4: [0.48, 0.22], 5: [0.6, 0.14], 6: [0.64, 0.15]}
-## Наклон пальцев вниз от горизонтали (рад).
-const GRIP_TILT := 0.6
-## Средний палец: костяшка в координатах перчатки и длина пальца (по
-## суставам, с кончиком). Согнутый палец лежит примерно по дуге окружности:
-## радиус R = длина / суммарный угол сгиба, центр — под костяшкой на R.
-const KNUCKLE := Vector3(0, 0.2, -0.25)
-const FINGER_LEN := 0.52
-## Толщина пальца от оси до поверхности ткани.
-const FINGER_R := 0.085
+## Высота средней костяшки, отступ от центра к тылу фигуры,
+## сгиб трёх фаланг. Конь оставляет место гриве, ладья — зубцам.
+const PIECE_GRIP := {
+	ChessGame.PAWN: [0.46, 0.26, Vector3(0.09, 0.84, 0.76)],
+	ChessGame.KNIGHT: [0.53, 0.31, Vector3(0.21, 0.81, 0.68)],
+	ChessGame.BISHOP: [0.56, 0.26, Vector3(0.10, 0.86, 0.78)],
+	ChessGame.ROOK: [0.52, 0.36, Vector3(0.12, 0.60, 0.55)],
+	ChessGame.QUEEN: [0.54, 0.29, Vector3(0.14, 0.77, 0.68)],
+	ChessGame.KING: [0.60, 0.30, Vector3(0.15, 0.76, 0.68)],
+}
 
 
-## Радиус оси пальцев, чтобы ткань легла на фигуру радиуса r.
-static func _wrap_radius(r: float) -> float:
-	return r + FINGER_R
-
-
-func _grip_basis() -> Basis:
-	var side := 1.0 if is_left else -1.0
-	var d := Vector3(side * cos(GRIP_TILT), -sin(GRIP_TILT), 0)
-	var y := Vector3(0, 0, -1)
-	return Basis(y.cross(d), y, d)
-
-
-## Положение перчатки относительно основания фигуры вида piece_type в
-## момент хвата (без поворота фигуры).
 func grip_transform(piece_type: int) -> Transform3D:
-	var g: Array = PIECE_GRIP.get(piece_type, [0.45, 0.18])
-	var b := _grip_basis()
-	var c := KNUCKLE + Vector3(0, -_wrap_radius(float(g[1])), 0.03)
-	return Transform3D(b, Vector3(0, float(g[0]), 0) - b * c)
+	var g: Array = PIECE_GRIP[piece_type]
+	var side := 1.0 if is_left else -1.0
+	var tilt := 0.15
+	var d := Vector3(side * cos(tilt), -sin(tilt), 0)
+	var b := Basis(Vector3.FORWARD.cross(d), Vector3.FORWARD, d)
+	var knuckle: Vector3 = HAND_OFFSET + _joints[1][0].position * MODEL_SCALE
+	var pivot := Vector3(-side * 0.065, g[0], -g[1])
+	return Transform3D(b, pivot - b * knuckle).rotated(Vector3.UP, -side * 0.28)
 
 
-## Сгиб пальцев, при котором они ложатся на фигуру вида piece_type.
-func grip_curl(piece_type: int) -> float:
-	var g: Array = PIECE_GRIP.get(piece_type, [0.45, 0.18])
-	var open_sum := 0.0
-	var fist_sum := 0.0
+func _bend(i: int, angles: Vector3) -> void:
+	for k in 3:
+		var joint: Node3D = _joints[i][k]
+		joint.basis = _rest[joint] * Basis(Vector3.RIGHT, angles[k])
+
+
+## Углы модели в покое уже включают отведение и наклон большого пальца.
+func _opposition(yaw: float, pitch: float, bend: float) -> void:
+	_thumb[0].basis = Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch)
+	_thumb[1].basis = _rest[_thumb[1]] * Basis(Vector3.RIGHT, bend)
+
+
+## k = 0 — раскрытая кисть, k = 1 — контакт без пружинного перехлёста.
+func wrap_piece(k: float, kind: int) -> void:
+	var angles: Vector3 = PIECE_GRIP[kind][2]
 	for i in 3:
-		open_sum += CURL_OPEN[i]
-		fist_sum += CURL_FIST[i]
-	var turn := FINGER_LEN / _wrap_radius(float(g[1]))
-	return clampf((turn - open_sum) / (fist_sum - open_sum), 0.25, 0.9)
+		var target := angles
+		if i == 0:
+			target.x -= 0.09 if kind != ChessGame.ROOK else 0.02
+			target.y -= 0.20 if kind != ChessGame.ROOK else 0.04
+			target.z -= 0.13
+		elif i == 2 and kind in [ChessGame.QUEEN, ChessGame.KING]:
+			target.x -= 0.16
+		_curl[i] = lerpf(-0.2, (target.x + target.y + target.z) / 4.07, k)
+		_bend(i, REACH.lerp(target, k))
+	var pitch := 1.68 if kind == ChessGame.ROOK else 1.54
+	_opposition(lerpf(0.62, 0.04, k), lerpf(0.85, pitch, k), lerpf(0.15, -0.38, k))
+
+
+## Переход из расслабленной ладони к раскрытому хвату без скачка большого пальца.
+func reach(k: float) -> void:
+	for i in 3:
+		_curl[i] = -0.2 * k
+		_bend(i, CURL_OPEN.lerp(REACH, k))
+	_opposition(lerpf(0.85, 0.62, k), lerpf(0.32, 0.85, k), lerpf(0.08, 0.15, k))
 
 
 ## Масштаб дужки «Наручников» на запястье: кольцо модели (внутренний
@@ -295,6 +316,7 @@ func wrist_position() -> Vector3:
 
 func set_thinking(on: bool) -> void:
 	thinking = on
+	_think_time = 0.0
 	if not on:
 		set_grip(0.0)
 

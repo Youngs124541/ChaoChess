@@ -288,7 +288,8 @@ func _show_game() -> void:
 	board.build_for(game)
 	for g in [glove_left, glove_right]:
 		g.idle = true
-		g.set_grip(0.0)
+		g.reaction = 0.0
+		g.set_pose(Glove.Pose.OPEN)
 		g.set_glow(false)
 		g.position = g.rest_position
 		g.rotation = g.rest_rotation
@@ -993,9 +994,12 @@ func _add_card_effect(t: Tween, glove: Glove, m: ChessMove) -> void:
 			var at := board.square_to_world(sq)
 			if glove != null:
 				t.tween_callback(glove.set_pose.bind(Glove.Pose.POINT))
-				t.tween_property(glove, "position", at + Vector3(0, 1.35, 0.25), glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-				t.parallel().tween_property(glove, "rotation", Vector3(1.0, 0, 0), glove_fly_time)
-				t.tween_property(glove, "position", at + Vector3(0, 0.75, 0.15), 0.12).set_ease(Tween.EASE_IN)
+				t.tween_property(glove, "position", at + Vector3(-0.23 if glove.is_left else 0.23, 1.35, -0.3), glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+				t.parallel().tween_property(glove, "quaternion", Quaternion(Vector3.RIGHT, 1.0), glove_fly_time)
+				t.tween_method(func(k: float):
+					var tip := glove.index_tip()
+					var target := at + Vector3.UP * lerpf(1.25, 0.65, k)
+					glove.position += target - tip, 0.0, 1.0, 0.12).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 			t.tween_callback(board.set_barrier.bind(sq, false))
 			t.tween_callback(Sfx.play.bind(self, "stone"))
 			t.tween_method(board.set_barrier_rise, 0.0, 1.0, barrier_rise_time).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
@@ -1092,22 +1096,25 @@ func _add_slide(t: Tween, from: Vector2i, to: Vector2i, time: float, lift: float
 
 
 ## Взятая фигура подпрыгивает и исчезает, когда атакующая почти на месте.
-func _add_capture(t: Tween, m: ChessMove, delay: float) -> void:
+func _add_capture(t: Tween, m: ChessMove, delay: float, carried := false) -> void:
 	if not m.is_capture():
 		return
 	var victim := board.piece_node(m.capture_square)
 	if victim == null:
 		return
-	t.parallel().tween_callback(_knock_out.bind(victim)).set_delay(delay)
+	t.parallel().tween_callback(_knock_out.bind(victim, carried)).set_delay(delay)
 
 
-func _knock_out(victim: Node3D) -> void:
+func _knock_out(victim: Node3D, carried: bool) -> void:
 	if not is_instance_valid(victim):
 		return
 	var vt := victim.create_tween().set_parallel()
-	vt.tween_property(victim, "position", victim.position + Vector3(0, 0.6, 0), 0.25).set_ease(Tween.EASE_OUT)
+	if carried:
+		# Освободить клетку до начала посадки.
+		vt.set_speed_scale(1.8)
+	vt.tween_property(victim, "position", victim.position + Vector3(0, 0.2 if carried else 0.6, 0), 0.25).set_ease(Tween.EASE_OUT)
 	vt.tween_property(victim, "rotation", Vector3(0.6, 3.0, 0.4), 0.3)
-	vt.tween_property(victim, "scale", Vector3.ONE * 0.01, 0.3).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
+	vt.tween_property(victim, "scale", Vector3.ONE * 0.01, 0.3).set_trans(Tween.TRANS_SINE if carried else Tween.TRANS_BACK).set_ease(Tween.EASE_IN_OUT if carried else Tween.EASE_IN)
 	vt.chain().tween_callback(victim.hide)
 
 
@@ -1135,6 +1142,8 @@ func _animate_glove_move(m: ChessMove) -> void:
 	glove.idle = false
 	glove.set_glow(true)
 	var t := _new_tween()
+	var other := glove_right if glove == glove_left else glove_left
+	t.tween_property(other, "reaction", 1.0, 0.06)
 	if m.has_card():
 		_add_card_show(t, glove, m.card_kind)
 		_add_card_effect(t, glove, m)
@@ -1144,7 +1153,9 @@ func _animate_glove_move(m: ChessMove) -> void:
 	if m.is_castle():
 		_add_glove_carry(t, glove, m.rook_from, m.rook_to, null)
 	# Возврат на место.
-	t.tween_property(glove, "position", glove.rest_position, glove_return_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	t.tween_property(other, "reaction", 0.0, glove_return_time)
+	t.parallel().tween_method(glove.reach, 1.0, 0.0, glove_return_time)
+	t.parallel().tween_property(glove, "position", glove.rest_position, glove_return_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 	# Кватернион: после хвата сбоку поворот возвращается кратчайшим путём.
 	t.parallel().tween_property(glove, "quaternion", Quaternion.from_euler(glove.rest_rotation), glove_return_time)
 	t.tween_callback(func():
@@ -1159,14 +1170,37 @@ func _animate_glove_move(m: ChessMove) -> void:
 ## Перчатка поднимается над столом и коротко показывает сыгранную карту.
 func _add_card_show(t: Tween, glove: Glove, kind: int) -> void:
 	var side := -1.0 if glove == glove_left else 1.0
-	var show_pos := Vector3(side * 1.9, 3.0, 0.6)
+	var show_pos := Vector3(side * 1.0, 3.05, 0.84)
+	var show_basis := _card_hand_basis(camera.global_basis * Basis(Vector3.UP, side * CARD_BACK_ANGLE), side)
 	t.tween_property(glove, "position", show_pos, glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	# Palm turned to the player, fingers up: the pinch is in plain view.
-	var show_q := Quaternion.from_euler(Vector3(-1.8, side * 0.3, 0))
-	t.parallel().tween_property(glove, "quaternion", show_q, glove_fly_time)
+	t.parallel().tween_property(glove, "quaternion", show_basis.get_rotation_quaternion(), glove_fly_time)
+	t.parallel().tween_method(glove.pinch, 0.0, 1.0, glove_fly_time)
+	t.tween_callback(glove.set_pose.bind(Glove.Pose.PINCH))
 	t.tween_callback(_spawn_card_prop.bind(kind, show_pos, glove))
+	t.tween_interval(0.12)
+	t.tween_method(_turn_card.bind(glove), side * CARD_BACK_ANGLE, 0.0, 0.32).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	t.tween_interval(card_show_time)
 	t.tween_callback(_remove_card_prop)
+	t.tween_method(glove.pinch, 1.0, 0.0, glove_grab_time)
+	t.tween_callback(glove.set_pose.bind(Glove.Pose.OPEN))
+
+
+const CARD_BACK_ANGLE := 2.8
+const CARD_SCALE := 1.85
+
+
+## В системе координат карты большой палец перед листом, указательный за ним.
+func _card_hand_basis(leaf: Basis, side: float) -> Basis:
+	var palm := Basis(-side * Vector3.BACK, Vector3.DOWN, -side * Vector3.RIGHT)
+	return leaf * Basis(Vector3.BACK, side * 1.16) * palm
+
+
+func _turn_card(angle: float, glove: Glove) -> void:
+	var leaf := camera.global_basis * Basis(Vector3.UP, angle)
+	var palm := _card_hand_basis(leaf, -1.0 if glove.is_left else 1.0)
+	var pivot := card_prop.global_position
+	glove.global_transform = Transform3D(palm, pivot - palm * glove.pinch_point())
+	card_prop.global_basis = leaf.scaled(Vector3.ONE * CARD_SCALE)
 
 
 ## Предмет в действии. glove == null — ход игрока: предмет появляется над
@@ -1463,20 +1497,15 @@ func _spawn_card_prop(kind: int, at: Vector3, holder: Glove = null) -> void:
 	_remove_card_prop()
 	card_prop = CardProp.make(kind)
 	add_child(card_prop)
+	if holder != null:
+		var side := -1.0 if holder.is_left else 1.0
+		for child: Node3D in card_prop.get_children():
+			child.position += Vector3(-side * 0.36, -0.59, 0)
+		card_prop.global_position = holder.to_global(holder.pinch_point())
+		_turn_card(side * CARD_BACK_ANGLE, holder)
+		return
 	card_prop.position = at + Vector3(-signf(at.x) * 0.9, -0.55, 0.7)
 	card_prop.look_at(camera.global_position, Vector3.UP, true)
-	if holder != null:
-		holder.set_pose(Glove.Pose.PINCH)
-		# The card stays in world space (the right glove is mirrored) and its
-		# top inner corner sits in the index-thumb pinch, just behind the tips.
-		var pinch := holder.to_global(holder.pinch_point())
-		card_prop.global_position = pinch + (pinch - camera.global_position).normalized() * 0.04
-		card_prop.look_at(camera.global_position, Vector3.UP, true)
-		for child: Node3D in card_prop.get_children():
-			child.position += Vector3(-signf(at.x) * 0.36, -0.59, 0)
-		var facing := card_prop.quaternion
-		card_prop.rotate_object_local(Vector3.UP, -2.35)
-		card_prop.create_tween().tween_property(card_prop, "quaternion", facing, 0.32).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 	card_prop.scale = Vector3.ONE * 0.3
 	card_prop.create_tween().tween_property(card_prop, "scale", Vector3.ONE * 1.25, 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
@@ -1492,45 +1521,40 @@ func _add_glove_carry(t: Tween, glove: Glove, from: Vector2i, to: Vector2i, m: C
 	if node == null:
 		return
 	var kind := absi(node.get_meta("piece"))
-	var a := board.square_to_world(from)
-	var b := board.square_to_world(to)
+	var gap := BoardView.RIFT_GAP if m != null and m.card_kind == ChaosGame.Card.RIFT else board.rift_gap
+	var a := board.square_to_world(from, gap)
+	var b := board.square_to_world(to, gap)
 	# Хват сбоку-сзади: ладонь к игроку, пальцы обхватывают шею фигуры
 	# спереди на высоте, подобранной под её вид (Glove.grip_transform).
 	var grip_tf := glove.grip_transform(kind)
 	var grip := grip_tf.origin
 	var grip_q := grip_tf.basis.get_rotation_quaternion()
-	var curl := glove.grip_curl(kind)
-	# Подход: сверху и из-за фигуры, чтобы пальцы не прошли сквозь неё.
-	var approach := grip + Vector3(0, 0.45, -0.3)
-	# 1. Подлёт к фигуре; пальцы заранее растопырены — видно намерение взять.
+	var approach := grip + Vector3(0, 0.52, -0.36)
 	t.tween_property(glove, "position", a + approach, glove_fly_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	t.parallel().tween_property(glove, "quaternion", grip_q, glove_fly_time)
-	t.parallel().tween_method(glove.set_grip, 0.0, GLOVE_REACH_GRIP, glove_fly_time)
-	# 2. Подводит ладонь к фигуре и обхватывает её пальцами.
-	t.tween_property(glove, "position", a + grip, glove_grab_time).set_ease(Tween.EASE_IN)
-	t.tween_method(glove.set_grip, GLOVE_REACH_GRIP, curl, glove_grab_time).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	# Кадр захвата (--shot-item=grab:мс) — только отметка для снимка.
+	t.parallel().tween_method(glove.reach, 1.0 if m == null else 0.0, 1.0, glove_fly_time)
+	t.tween_property(glove, "position", a + grip, glove_grab_time * 1.4).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	t.tween_method(glove.wrap_piece.bind(kind), 0.0, 1.0, glove_grab_time * 1.6).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	t.tween_callback(_arm_item_shot.bind("grab"))
-	# 3. Переносит фигуру по дуге.
+	t.tween_interval(0.055)
+	# Общая траектория: вертикальные взлёт и посадка, без скольжения в хвате.
+	var duration := carry_time + minf(0.12, maxf(0, a.distance_to(b) - 2.0) * 0.035)
 	t.tween_method(func(k: float):
-		var p := _arc(a, b, k, 0.9)
+		var lift := sin(smoothstep(0.0, 1.0, k) * PI) * 0.95
+		if m == null:
+			# Второй перенос рокировки: ладья проходит над крестом короля.
+			lift = 1.3 * smoothstep(0.0, 0.38, minf(k, 1.0 - k))
+		var p := a.lerp(b, smoothstep(0.12, 0.88, k)) + Vector3.UP * lift
 		node.position = p
-		glove.position = p + grip, 0.0, 1.0, carry_time).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		glove.position = p + grip, 0.0, 1.0, duration)
 	if m != null:
-		_add_capture(t, m, carry_time * 0.65)
-	# 4. Отпускает (пальцы коротко раскрываются); при превращении фигура
-	# меняется под перчаткой.
-	t.tween_method(glove.set_grip, curl, GLOVE_REACH_GRIP * 0.6, glove_grab_time)
+		_add_capture(t, m, duration * 0.28, true)
+	t.tween_interval(0.04)
+	t.tween_method(glove.wrap_piece.bind(kind), 1.0, 0.0, glove_grab_time * 1.25).set_trans(Tween.TRANS_SINE)
+	t.tween_property(glove, "position", b + approach, glove_grab_time * 1.5).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 	if m != null and m.is_promotion():
 		t.tween_callback(_promote_visual.bind(m))
 		t.tween_interval(0.3)
-	# 5. Отводит руку назад и вверх, пальцы расслабляются.
-	t.tween_property(glove, "position", b + approach, glove_grab_time * 1.5).set_ease(Tween.EASE_OUT)
-	t.parallel().tween_method(glove.set_grip, GLOVE_REACH_GRIP * 0.6, 0.15, glove_grab_time * 1.5)
-
-
-## Пальцы перчатки на подлёте растопырены (сгиб на фигуре — Glove.grip_curl).
-const GLOVE_REACH_GRIP := -0.45
 
 
 func _finish_move() -> void:
