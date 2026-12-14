@@ -9,7 +9,7 @@ void fragment() {
 	if (r > 1.0) { discard; }
 	vec2 q = p + 0.024 * (grain(p * 12.0) - 0.5);
 	float cloud = grain(q * vec2(2.6, 8.0)) * 0.6 + grain(q * vec2(3.0, 19.0)) * 0.4;
-	float moon = length(q - vec2(-0.25, -0.39));
+	float moon = length(q - vec2(-0.25, -0.16));
 	vec3 sky = mix(vec3(0.018, 0.076, 0.15), vec3(0.21, 0.59, 0.66), 1.0 - smoothstep(0.0, 1.05, moon));
 	sky += (1.0 - smoothstep(0.166, 0.19, moon)) * vec3(0.53, 0.64, 0.52);
 	sky *= 0.51 + 0.82 * cloud;

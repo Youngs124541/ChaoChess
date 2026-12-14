@@ -203,15 +203,16 @@ func _build_back_wall() -> void:
 
 
 func _porthole() -> void:
-	var port := _group("Porthole", Vector3(7.51, 0.20, -9.05), -0.37)
-	_mesh(box(Vector3(6, 12, 0.37)), Vector3(0, 0, -0.2), _finish("433634", true, false, true), port)
-	_mesh(box(Vector3(5, 12, 0.37)), Vector3(5.5, 0, -0.2), _finish("392e26", true), port)
-	for side in [-1, 1]:
-		_mesh(box(Vector3(0.29, 12, 0.39)), Vector3(2.86 * side, 0, 0.1), bronze, port)
+	# Обод выше столешницы, луна справа от рубашек карт соперника.
+	var port := _group("Porthole", Vector3(9.86, 2.16, -8.28), -0.37)
+	_mesh(box(Vector3(10, 13, 0.37)), Vector3(0, 0, -0.2), _finish("433634", true, false, true), port)
+	_mesh(box(Vector3(4, 13, 0.37)), Vector3(7, 0, -0.2), _finish("392e26", true), port)
+	for x in [-4.86, 2.86]:
+		_mesh(box(Vector3(0.29, 13, 0.39)), Vector3(x, 0, 0.1), bronze, port)
 	# Старая труба с муфтами в темноте за иллюминатором.
 	for x in [3.65, 4.21]:
 		var pipe := _finish("815031", true, true)
-		_mesh(cyl(0.19, 0.19, 9.0), Vector3(x, 0, 0.22), pipe, port)
+		_mesh(cyl(0.19, 0.19, 13.0), Vector3(x, 0, 0.22), pipe, port)
 		for y in [-2.7, -2.52, 0.35, 0.53, 2.8]:
 			_mesh(cyl(0.25, 0.25, 0.109), Vector3(x, y, 0.22), pipe, port)
 	var flange := _finish("d49751", true, true)
@@ -232,9 +233,10 @@ func _porthole() -> void:
 	var glass := ShaderMaterial.new()
 	glass.shader = GLASS
 	_mesh(pane, Vector3(0, 0, 0.301), glass, port).name = "MoonlitSea"
-	_halo(port, Vector3(-0.24, 0.53, 0.76), 5.2, Color("49acdd"))
+	_halo(port, Vector3(-0.24, 0.28, 0.76), 5.2, Color("49acdd"))
 	_light(port, Vector3(-0.3, 0.6, 1.85), "73dfff", 1.54, 6.4)
-	_light(port, Vector3(0.1, 1.2, 4.6), "7dd6ff", 0.73, 5.8)
+	# Отражённый свет остаётся у дальнего края стола.
+	_light(port, Vector3(-2.37, -0.76, 4.73), "7dd6ff", 0.73, 5.8)
 
 
 func _bookcase() -> void:
