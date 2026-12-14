@@ -5,6 +5,7 @@ extends Node3D
 ## горизонталь зависит от цвета игрока. При изменении ширины в течение
 ## раунда сохранившиеся клетки остаются на тех же местах.
 
+const Contact := preload("res://scripts/scene/contact_shadow.gd")
 const SQUARE := 1.0
 const TOP_Y := 0.1  # высота поверхности клеток
 
@@ -81,6 +82,9 @@ func build(p_files: int, p_ranks: int, p_letters: PackedStringArray = PackedStri
 	_rift_parts.clear()
 	# Тёмное ложе под плитками: видно в стыках. Две половины — для раскола.
 	for half in 2:
+		var shade := Contact.make(Vector2(w + 0.86, d / 2.0 + 0.39), 0.03, 0.22)
+		add_child(shade)
+		_track(shade, Vector3(0, -0.045, (d / 4.0 + 0.19) * (1 if half == 0 else -1)), near_y if half == 0 else far_y)
 		var bed := MeshInstance3D.new()
 		var bm := BoxMesh.new()
 		bm.size = Vector3(w, 0.13, d / 2.0)
@@ -271,7 +275,7 @@ func _kit_instance(part: String) -> MeshInstance3D:
 	mi.mesh = _kit_mesh(part)
 	# Корпус и плитки тени не отбрасывают: свет лампы падает сверху, а
 	# самозатенение плоского поля на части видеокарт давало резкий
-	# многоугольный контур через клетки. Тени дают только фигуры.
+	# многоугольный контур через клетки. Мягкие тени создаёт Contact.
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
 	return mi
@@ -650,6 +654,7 @@ func piece_node(s: Vector2i) -> Node3D:
 ## Создаёт фигуру вне словаря (для превращения во время анимации).
 func spawn_loose(piece: int, at: Vector3) -> Node3D:
 	var node := PieceFactory.create(piece)
+	node.add_child(Contact.foot(absi(piece) == ChessGame.PAWN, TOP_Y))
 	if view_from_black:
 		node.rotation.y = PI
 	node.position = at

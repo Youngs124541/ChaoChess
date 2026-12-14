@@ -1,57 +1,45 @@
 class_name ArchiveRoom
 extends Node3D
-## Тайный архив у моря (этап 6А): всё окружение стола строится в коде из
-## простых форм и процедурных текстур, без внешних ассетов.
-##   стол    — тёмное дерево с латунной окантовкой, потёртое сукно с пятнами воды;
-##   глубина — стеллажи с корешками, морская карта тушью, иллюминатор
-##             с холодным светом, лампа на краю стола, стопка книг и
-##             раскрытая книга запретных правил;
-##   пол     — тёмные доски с разводами воды.
-## Детали стоят по краям и в глубине кадра: доска остаётся главным объектом.
+## Закрытый приморский архив. Рабочий объём над полем и подносами
+## свободен даже с раскрытой доской 10×8.
 
+const OAK := preload("res://scripts/scene/archive_oak.gdshader")
+const FELT := preload("res://scripts/scene/archive_felt.gdshader")
+const GLASS := preload("res://scripts/scene/port_glass.gdshader")
+const CHART := preload("res://assets/room/soundings.png")
+const Contact := preload("res://scripts/scene/contact_shadow.gd")
 const TABLE_TOP := -0.08
 var rng := RandomNumberGenerator.new()
 ## Запасы предметов на краях стола: [игрок, перчатки].
 var trays: Array[ItemTray] = []
 var deck := ChaosDeck.new()
+var bronze := _finish("be8847", false, true)
+var ebony := mat(Color("191619"))
+var gilt := mat(Color("dca858"), 0.37, 0.48)
 
 
 func _ready() -> void:
 	rng.seed = 6061
 	_build_table()
-	_build_floor()
 	_build_back_wall()
-	_build_table_dressing()
+	_lamp()
+	_chart()
+	_ledgers()
 	deck.name = "ChaosDeck"
-	deck.position = Vector3(-5.59, TABLE_TOP + 0.04, 0.3)
-	deck.rotation.y = -0.07
+	deck.position.y = TABLE_TOP + 0.04
+	deck.fit_beside_board(8)
 	add_child(deck)
+	_shade(deck, Vector2(0.84, 1.16), 0.06, 0.16)
 	for seat in 2:
 		var tray := ItemTray.new()
 		tray.name = "TrayPlayer" if seat == 0 else "TrayGloves"
 		tray.seat = seat
 		add_child(tray)
 		trays.append(tray)
+		_shade(tray, Vector2(1.51, 4.05), 0.06, 0.27)
 
 
 # --- Материалы и текстуры -----------------------------------------------------------
-
-static func noise_tex(seed: int, freq: float, w := 256, h := 256, stretch := Vector2.ONE) -> NoiseTexture2D:
-	var n := FastNoiseLite.new()
-	n.seed = seed
-	n.frequency = freq
-	n.fractal_octaves = 4
-	var t := NoiseTexture2D.new()
-	t.width = w
-	t.height = h
-	t.seamless = true
-	t.noise = n
-	if stretch != Vector2.ONE:
-		n.frequency = freq
-		t.width = int(w * stretch.x)
-		t.height = int(h * stretch.y)
-	return t
-
 
 static func mat(c: Color, rough := 0.8, metal := 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
@@ -110,235 +98,257 @@ static func cyl(top: float, bottom: float, h: float, seg := 24) -> CylinderMesh:
 	return c
 
 
-# --- Стол ----------------------------------------------------------------------------
+func _group(label: String, at: Vector3, yaw := 0.0, parent: Node3D = self) -> Node3D:
+	var node := Node3D.new()
+	node.name = label
+	node.position = at
+	node.rotation.y = yaw
+	parent.add_child(node)
+	return node
+
+
+func _finish(color: String, vertical := false, metal := false, salt := false) -> ShaderMaterial:
+	var material := ShaderMaterial.new()
+	material.shader = OAK
+	material.set_shader_parameter("tint", Color(color))
+	material.set_shader_parameter("wall", vertical)
+	material.set_shader_parameter("metal", metal)
+	material.set_shader_parameter("salt", salt)
+	return material
+
+
+func _light(parent: Node3D, at: Vector3, color: String, energy: float, reach: float) -> void:
+	var light := OmniLight3D.new()
+	light.position = at
+	light.light_color = Color(color)
+	light.light_energy = energy
+	light.light_specular = 0.46
+	light.omni_range = reach
+	parent.add_child(light)
+
+
+func _ring(parent: Node3D, pos: Vector3, r: float, tube: float, m: Material) -> MeshInstance3D:
+	var ring := TorusMesh.new()
+	ring.inner_radius = r - tube
+	ring.outer_radius = r + tube
+	ring.rings = 48
+	ring.ring_segments = 8
+	return _mesh(ring, pos, m, parent)
+
+
+func _shade(prop: Node3D, size: Vector2, radius: float, softness: float) -> void:
+	var shadow := Contact.make(size, radius, softness)
+	shadow.position = Vector3(prop.position.x, TABLE_TOP + 0.013, prop.position.z)
+	shadow.rotation.y = prop.rotation.y
+	add_child(shadow)
+
+
+func _halo(parent: Node3D, pos: Vector3, size: float, color: Color) -> void:
+	var stops := Gradient.new()
+	stops.offsets = PackedFloat32Array([0.0, 0.33, 0.66, 1.0])
+	stops.colors = PackedColorArray([Color(color, 0.36), Color(color, 0.19), Color(color, 0.045), Color(color, 0.0)])
+	var texture := GradientTexture2D.new()
+	texture.fill = GradientTexture2D.FILL_RADIAL
+	texture.fill_from = Vector2(0.5, 0.5)
+	texture.fill_to = Vector2(1.0, 0.5)
+	texture.gradient = stops
+	var haze := mat(Color.WHITE)
+	haze.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	haze.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	haze.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	haze.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	haze.albedo_texture = texture
+	var plane := QuadMesh.new()
+	plane.size = Vector2.ONE * size
+	_mesh(plane, pos, haze, parent).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
 
 func _build_table() -> void:
-	var top := _mesh(box(Vector3(18, 0.5, 13)), Vector3(0, -0.33, -0.6), wood(Color(0.26, 0.15, 0.09), 11))
-	top.name = "Table"
-	# Латунная окантовка края стола.
-	var trim := brass(true)
-	for z in [-7.12, 5.92]:
-		_mesh(box(Vector3(18.1, 0.08, 0.08)), Vector3(0, -0.06, z), trim)
-	for x in [-9.04, 9.04]:
-		_mesh(box(Vector3(0.08, 0.08, 13.1)), Vector3(x, -0.06, -0.6), trim)
-	# Потёртое сукно: тёмно-зелёное с вытертыми пятнами.
-	var cloth := mat(Color(0.13, 0.24, 0.21), 0.97)
-	var ct := noise_tex(23, 0.012)
-	cloth.albedo_texture = ct
-	cloth.uv1_scale = Vector3(2, 2, 1)
-	var c := _mesh(box(Vector3(16.6, 0.02, 11.6)), Vector3(0, -0.07, -0.6), cloth)
-	c.name = "Cloth"
-	# Следы воды на сукне — тёмные полупрозрачные разводы.
-	for spot in [Vector3(-6.3, 0, 3.6), Vector3(5.9, 0, 3.9), Vector3(-5.5, 0, -4.4), Vector3(7.0, 0, -1.2)]:
-		_stain(spot + Vector3(0, -0.055, 0), rng.randf_range(0.6, 1.3))
+	var center := Vector3(0, TABLE_TOP - 0.26, -0.94)
+	_mesh(box(Vector3(17.08, 0.52, 11.72)), center, _finish("603520")).name = "Table"
+	for side in [-1, 1]:
+		var x: float = side * 8.31
+		_mesh(box(Vector3(0.054, 0.025, 11.4)), Vector3(x, TABLE_TOP, -0.94), bronze)
+		_mesh(box(Vector3(16.66, 0.025, 0.054)), Vector3(0, TABLE_TOP, -0.94 + side * 5.67), bronze)
+		for i in 12:
+			_mesh(cyl(0.038, 0.065, 0.033, 8), Vector3(x, TABLE_TOP + 0.02, -6.44 + i), gilt)
+	var cloth := PlaneMesh.new()
+	cloth.size = Vector2(11.92, 9.94)
+	cloth.subdivide_width = 116
+	cloth.subdivide_depth = 108
+	var felt := ShaderMaterial.new()
+	felt.shader = FELT
+	_mesh(cloth, Vector3(0, TABLE_TOP + 0.02, -0.40), felt).name = "Cloth"
 
-
-func _stain(at: Vector3, r: float) -> void:
-	var m := StandardMaterial3D.new()
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	var g := Gradient.new()
-	g.set_color(0, Color(0.02, 0.05, 0.06, 0.45))
-	g.set_color(1, Color(0.02, 0.05, 0.06, 0.0))
-	g.add_point(0.7, Color(0.03, 0.08, 0.09, 0.32))
-	var gt := GradientTexture2D.new()
-	gt.gradient = g
-	gt.fill = GradientTexture2D.FILL_RADIAL
-	gt.fill_from = Vector2(0.5, 0.5)
-	gt.fill_to = Vector2(1.0, 0.5)
-	m.albedo_texture = gt
-	var q := PlaneMesh.new()
-	q.size = Vector2(r * 2.0, r * 1.5)
-	var mi := _mesh(q, at, m)
-	mi.rotation.y = rng.randf_range(0, TAU)
-	mi.name = "WaterStain"
-
-
-func _build_floor() -> void:
-	var planks := wood(Color(0.07, 0.06, 0.06), 41)
-	planks.uv1_scale = Vector3(10, 30, 1)
-	var f := _mesh(box(Vector3(80, 0.1, 80)), Vector3(0, -4.05, 0), planks)
-	f.name = "Floor"
-
-
-# --- Глубина комнаты: стеллажи, карта, иллюминатор ------------------------------------------
 
 func _build_back_wall() -> void:
-	var wall := _mesh(box(Vector3(40, 14, 0.3)), Vector3(0, 2.5, -14.5), wood(Color(0.1, 0.08, 0.08), 77))
-	wall.name = "BackWall"
-	# Три стеллажа с книгами и свитками.
-	for i in 3:
-		_bookcase(Vector3(-8.0 + i * 8.0, -4.0, -13.6))
-	# Морская карта тушью на стене между стеллажами.
-	var chart := mat(Color(1, 1, 1), 0.9)
-	chart.albedo_texture = _chart_texture()
-	var q := QuadMesh.new()
-	q.size = Vector2(3.0, 2.0)
-	var mi := _mesh(q, Vector3(-4.0, 1.4, -14.3), chart)
-	mi.name = "SeaChart"
-	# Иллюминатор с холодным светом моря.
-	var port := Node3D.new()
-	port.name = "Porthole"
-	port.position = Vector3(4.0, 1.6, -14.3)
-	add_child(port)
-	var ring := MeshInstance3D.new()
-	var tm := TorusMesh.new()
-	tm.inner_radius = 0.9
-	tm.outer_radius = 1.15
-	ring.mesh = tm
-	ring.material_override = brass(true)
-	ring.rotation.x = PI / 2.0
-	port.add_child(ring)
-	var glass := mat(Color(0.15, 0.35, 0.5), 0.1)
-	glass.emission_enabled = true
-	glass.emission = Color(0.25, 0.55, 0.75)
-	glass.emission_energy_multiplier = 1.2
-	var disc := _mesh(cyl(0.92, 0.92, 0.05, 32), Vector3.ZERO, glass, port)
-	disc.rotation.x = PI / 2.0
-	var sea := OmniLight3D.new()
-	sea.light_color = Color(0.4, 0.65, 0.9)
-	sea.light_energy = 1.5
-	sea.omni_range = 9.0
-	sea.position = Vector3(0, 0, 1.2)
-	port.add_child(sea)
+	var floorboards := _finish("352c2a")
+	floorboards.set_shader_parameter("floorboards", true)
+	_mesh(box(Vector3(48, 0.2, 42)), Vector3(0, -4.1, 0), floorboards).name = "Floor"
+	var boarding := _finish("37312f", true)
+	_mesh(box(Vector3(40, 13, 0.3)), Vector3(0, 2.4, -15.4), boarding).name = "Recess"
+	# Боковые простенки оставляют в середине проход в тёмную нишу.
+	for side in [-1, 1]:
+		var pier := _group("Pier", Vector3(3.55 * side, 0, -10.6), -0.18 * side)
+		_mesh(box(Vector3(3.05, 12, 0.4)), Vector3(0, 2, 0), boarding, pier)
+		_mesh(box(Vector3(0.42, 12, 4.8)), Vector3(-1.51 * side, 2, -2.0), boarding, pier)
+		_mesh(box(Vector3(0.53, 12, 0.51)), Vector3(-1.52 * side, 2, 0.19), boarding, pier)
+		_mesh(box(Vector3(3.3, 0.18, 0.48)), Vector3(0, -1.12, 0.1), boarding, pier)
+		_mesh(box(Vector3(0.4, 12, 19)), Vector3(14.5 * side, 2, -2), boarding)
+	var steps := _finish("2b2220")
+	for i in 5:
+		_mesh(box(Vector3(3.55, 0.37, 0.69)), Vector3(0, -3.78 + i * 0.36, -11.5 - i * 0.68), steps)
+	_porthole()
+	_bookcase()
 
 
-func _bookcase(at: Vector3) -> void:
-	var frame := wood(Color(0.15, 0.09, 0.06), int(at.x * 10) + 5)
-	_mesh(box(Vector3(6.4, 9.0, 0.9)), at + Vector3(0, 4.5, -0.1), mat(Color(0.05, 0.04, 0.04), 0.9))
-	for side in [-1.0, 1.0]:
-		_mesh(box(Vector3(0.25, 9.0, 1.0)), at + Vector3(side * 3.2, 4.5, 0.1), frame)
-	var spine_cols := [Color(0.32, 0.12, 0.1), Color(0.14, 0.22, 0.2), Color(0.3, 0.24, 0.12), Color(0.16, 0.14, 0.25),
-		Color(0.36, 0.3, 0.22), Color(0.1, 0.12, 0.16)]
-	for shelf in 4:
-		var y := 0.9 + shelf * 2.0
-		_mesh(box(Vector3(6.4, 0.14, 1.0)), at + Vector3(0, y, 0.1), frame)
-		var x := -3.0
-		while x < 2.9:
-			var w := rng.randf_range(0.12, 0.3)
-			var h := rng.randf_range(1.0, 1.65)
-			if rng.randf() < 0.12:
-				# Свёрнутая карта, лежащая на полке.
-				var scroll := _mesh(cyl(0.12, 0.12, 0.9, 12), at + Vector3(x + 0.45, y + 0.19, 0.25), mat(Color(0.7, 0.62, 0.45), 0.9))
-				scroll.rotation.z = PI / 2.0
-				x += 0.95
+func _porthole() -> void:
+	var port := _group("Porthole", Vector3(7.51, 0.20, -9.05), -0.37)
+	_mesh(box(Vector3(6, 12, 0.37)), Vector3(0, 0, -0.2), _finish("433634", true, false, true), port)
+	_mesh(box(Vector3(5, 12, 0.37)), Vector3(5.5, 0, -0.2), _finish("392e26", true), port)
+	for side in [-1, 1]:
+		_mesh(box(Vector3(0.29, 12, 0.39)), Vector3(2.86 * side, 0, 0.1), bronze, port)
+	# Старая труба с муфтами в темноте за иллюминатором.
+	for x in [3.65, 4.21]:
+		var pipe := _finish("815031", true, true)
+		_mesh(cyl(0.19, 0.19, 9.0), Vector3(x, 0, 0.22), pipe, port)
+		for y in [-2.7, -2.52, 0.35, 0.53, 2.8]:
+			_mesh(cyl(0.25, 0.25, 0.109), Vector3(x, y, 0.22), pipe, port)
+	var flange := _finish("d49751", true, true)
+	for part in [[1.49, 0.09, ebony], [1.43, 0.16, flange], [1.17, 0.22, ebony]]:
+		_mesh(cyl(part[0], part[0], 0.14, 64), Vector3(0, 0, part[1]), part[2], port).rotation.x = PI / 2
+	for r in [1.41, 1.13, 1.025]:
+		_ring(port, Vector3(0, 0, 0.29), r, 0.064 if r == 1.13 else 0.032, flange).rotation.x = PI / 2
+	for i in 12:
+		var a := i * TAU / 12
+		var point := Vector3(cos(a), sin(a), 0) * 1.28
+		_mesh(cyl(0.099, 0.105, 0.06, 12), point + Vector3.BACK * 0.244, ebony, port).rotation.x = PI / 2
+		_mesh(cyl(0.065, 0.081, 0.09, 6), point + Vector3.BACK * 0.29, gilt, port).rotation.x = PI / 2
+	for side in [-1, 1]:
+		_mesh(box(Vector3(0.48, 0.24, 0.18)), Vector3(1.38 * side, 0, 0.32), flange, port)
+		_mesh(cyl(0.091, 0.091, 0.55), Vector3(1.47 * side, 0, 0.45), gilt, port)
+	var pane := QuadMesh.new()
+	pane.size = Vector2(2.08, 2.08)
+	var glass := ShaderMaterial.new()
+	glass.shader = GLASS
+	_mesh(pane, Vector3(0, 0, 0.301), glass, port).name = "MoonlitSea"
+	_halo(port, Vector3(-0.24, 0.53, 0.76), 5.2, Color("49acdd"))
+	_light(port, Vector3(-0.3, 0.6, 1.85), "73dfff", 1.54, 6.4)
+	_light(port, Vector3(0.1, 1.2, 4.6), "7dd6ff", 0.73, 5.8)
+
+
+func _bookcase() -> void:
+	var shelf := _group("Expeditions", Vector3(-10.15, 0, -10.45), 0.32)
+	var oak := _finish("733e28", true)
+	var label := mat(Color("be985f"))
+	var covers := [mat(Color("813637")), mat(Color("315753")), mat(Color("76482b")),
+		mat(Color("4a3032")), mat(Color("283d48"))]
+	_mesh(box(Vector3(6.6, 9.0, 0.22)), Vector3(0, 0.5, -0.46), ebony, shelf)
+	for x in [-3.3, 0.0, 3.3]:
+		_mesh(box(Vector3(0.23, 9, 1.31)), Vector3(x, 0.5, 0), oak, shelf)
+		_mesh(box(Vector3(0.08, 9, 0.04)), Vector3(x, 0.5, 0.67), bronze, shelf)
+	for y in [-2.4, -0.64, 1.12]:
+		_mesh(box(Vector3(6.6, 0.17, 1.26)), Vector3(0, y, 0), oak, shelf)
+		_mesh(box(Vector3(6.6, 0.042, 0.045)), Vector3(0, y, 0.64), bronze, shelf)
+		for index in range(-7, 7):
+			var x := (index + 0.5) * 0.43 + signi(index * 2 + 1) * 0.14
+			if y == -2.4 and index in [0, 1, 2]:
 				continue
-			var book := _mesh(box(Vector3(w, h, 0.7)), at + Vector3(x + w / 2.0, y + 0.07 + h / 2.0, 0.15),
-				mat(spine_cols[rng.randi_range(0, spine_cols.size() - 1)].darkened(rng.randf_range(0.0, 0.35)), 0.85))
-			if rng.randf() < 0.15:
-				book.rotation.z = rng.randf_range(-0.25, 0.25)
-			x += w + 0.02
+			var h := rng.randf_range(0.98, 1.54)
+			var book := _group("Log", Vector3(x, y + 0.085, rng.randf_range(0.0, 0.12)), 0, shelf)
+			if index == 6 or index == -1:
+				book.rotation.z = -0.052
+			var cover: Material = covers[rng.randi_range(0, covers.size() - 1)]
+			_mesh(box(Vector3(0.385, h, 0.79)), Vector3(0, h / 2, 0.05), cover, book)
+			if index % 4 == 2:
+				_mesh(box(Vector3(0.33, 0.13, 0.038)), Vector3(0, h - 0.31, 0.45), gilt, book)
+				continue
+			_mesh(box(Vector3(0.31, 0.36, 0.026)), Vector3(0, h - 0.47, 0.45), label, book)
+			for offset in [-0.06, 0.035]:
+				_mesh(box(Vector3(0.19, 0.032, 0.01)), Vector3(0, h - 0.47 + offset, 0.47), cover, book)
+			for height in [0.14, 0.26, h - 0.17]:
+				_mesh(box(Vector3(0.39, 0.044, 0.056)), Vector3(0, height, 0.45), gilt, book)
+	for pos in [Vector3(0.5, -2.05, 0.14), Vector3(1.06, -2.05, 0.12), Vector3(0.78, -1.59, 0.2)]:
+		_mesh(cyl(0.26, 0.26, 1.02), pos, label, shelf).rotation.x = PI / 2
+		_mesh(cyl(0.155, 0.155, 0.02), pos + Vector3.BACK * 0.51, ebony, shelf).rotation.x = PI / 2
+	_light(shelf, Vector3(1.4, 0.3, 2.45), "ffbc83", 0.67, 5.3)
 
 
-## Морская карта: пожелтевшая бумага, румбы, береговая линия и пятно воды.
-func _chart_texture() -> ImageTexture:
-	var w := 192
-	var h := 128
-	var img := Image.create(w, h, false, Image.FORMAT_RGB8)
-	var n := FastNoiseLite.new()
-	n.seed = 9
-	n.frequency = 0.05
-	for y in h:
-		for x in w:
-			var v := n.get_noise_2d(x, y) * 0.08
-			img.set_pixel(x, y, Color(0.66 + v, 0.58 + v, 0.42 + v))
-	var ink := Color(0.16, 0.12, 0.1)
-	var c := Vector2(70, 64)
-	for k in 16:
-		var a := k * TAU / 16.0
-		_line(img, c, c + Vector2(cos(a), sin(a)) * 120.0, Color(ink, 0.5) if k % 2 else ink)
-	# Береговая линия.
-	var prev := Vector2(120, 0)
-	for i in range(1, 27):
-		var p := Vector2(120 + sin(i * 0.7) * 14 + cos(i * 1.9) * 6, i * 5)
-		_line(img, prev, p, ink)
-		prev = p
-	# Пятно воды.
-	for y in h:
-		for x in w:
-			var d := Vector2(x, y).distance_to(Vector2(150, 95))
-			if d < 22 + n.get_noise_2d(x * 3, y * 3) * 6:
-				img.set_pixel(x, y, img.get_pixel(x, y).darkened(0.18))
-	return ImageTexture.create_from_image(img)
+func _lamp() -> void:
+	var lamp := _group("DeskLamp", Vector3(-6.42, TABLE_TOP + 0.024, -5.15))
+	for part in [[0.59, 0.65, 0.11, 0.055], [0.46, 0.53, 0.095, 0.15],
+			[0.17, 0.41, 0.17, 0.28], [0.082, 0.11, 1.27, 0.96],
+			[0.15, 0.2, 0.2, 0.44], [0.25, 0.12, 0.26, 1.44],
+			[0.44, 0.78, 0.48, 1.96], [0.12, 0.35, 0.14, 2.27]]:
+		_mesh(cyl(part[0], part[1], part[2], 36), Vector3.UP * part[3], bronze, lamp)
+	var milk := mat(Color("ffc76c"))
+	milk.emission_enabled = true
+	milk.emission = Color("ffac49")
+	milk.emission_energy_multiplier = 1.6
+	_mesh(cyl(0.748, 0.71, 0.135, 36), Vector3.UP * 1.67, milk, lamp)
+	_mesh(cyl(0.51, 0.763, 0.352, 36), Vector3.UP * 1.93, milk, lamp)
+	for i in 12:
+		var a := i * TAU / 12
+		var rib := _mesh(cyl(0.016, 0.026, 0.45, 6), Vector3(sin(a) * 0.642, 1.93, cos(a) * 0.642), bronze, lamp)
+		rib.rotation = Vector3(-0.61, a, 0)
+	for part in [[0.54, 0.115], [0.174, 0.55], [0.115, 1.24], [0.73, 1.61],
+			[0.775, 1.75], [0.525, 2.11], [0.39, 2.216]]:
+		_ring(lamp, Vector3.UP * part[1], part[0], 0.031, gilt)
+	_mesh(SphereMesh.new(), Vector3.UP * 2.39, gilt, lamp).scale = Vector3(0.178, 0.148, 0.178)
+	_mesh(cyl(0.014, 0.014, 0.69, 8), Vector3(-0.39, 1.28, 0.28), gilt, lamp)
+	_mesh(SphereMesh.new(), Vector3(-0.39, 0.94, 0.28), gilt, lamp).scale = Vector3(0.105, 0.094, 0.105)
+	_shade(lamp, Vector2(1.44, 1.44), 0.72, 0.38)
+	_halo(lamp, Vector3(0.12, 2.38, 0.77), 3.84, Color("ff922c"))
+	_light(lamp, Vector3(0.24, 1.36, 0.14), "ffb35a", 2.85, 6.8)
 
 
-static func _line(img: Image, a: Vector2, b: Vector2, c: Color) -> void:
-	var steps := int(a.distance_to(b))
-	for i in steps:
-		var p := a.lerp(b, float(i) / maxf(steps, 1))
-		if p.x >= 0 and p.y >= 0 and p.x < img.get_width() and p.y < img.get_height():
-			img.set_pixelv(Vector2i(p), img.get_pixelv(Vector2i(p)).lerp(c, c.a))
+func _chart() -> void:
+	var chart := _group("SeaChart", Vector3(7.16, TABLE_TOP + 0.043, -3.79), -0.035)
+	_shade(chart, Vector2(2.58, 2.10), 0.03, 0.19)
+	chart.scale.x = 0.875
+	var paper := mat(Color("bd8f53"))
+	var ink := mat(Color("dfc5a5"))
+	ink.albedo_texture = CHART
+	var leaf := PlaneMesh.new()
+	leaf.size = Vector2(2.84, 2.08)
+	_mesh(leaf, Vector3.ZERO, ink, chart)
+	for side in [-1, 1]:
+		var pos := Vector3(side * 1.375, 0.094, 0)
+		_mesh(cyl(0.116, 0.112, 2.12), pos, paper, chart).rotation.x = PI / 2
+		_mesh(cyl(0.064, 0.064, 0.016), pos + Vector3.BACK * 1.065, ebony, chart).rotation.x = PI / 2
+	# Латунный компас прижимает край пергамента.
+	var compass := _group("Compass", Vector3(0.93, 0, 0.69), -0.62, chart)
+	_mesh(cyl(0.375, 0.38, 0.13, 36), Vector3.UP * 0.07, bronze, compass)
+	_mesh(cyl(0.308, 0.308, 0.025, 36), Vector3.UP * 0.14, ebony, compass)
+	_ring(compass, Vector3.UP * 0.165, 0.345, 0.037, gilt)
+	_ring(compass, Vector3(0, 0.1, -0.46), 0.11, 0.024, bronze)
+	for i in 12:
+		var a := TAU * i/12
+		_mesh(box(Vector3(0.02, 0.012, 0.063)), Vector3(sin(a) * 0.26, 0.16, cos(a) * 0.26), gilt, compass).rotation.y = a
+	for side in [-1, 1]:
+		var needle := _mesh(cyl(0.0, 0.066, 0.26, 4), Vector3(0, 0.184, side * 0.13),
+			mat(Color("bf3724")) if side < 0 else paper, compass)
+		needle.rotation.x = side * PI / 2
+	_light(chart, Vector3(-0.6, 2.14, 0.53), "ffda9a", 0.67, 4.65)
 
 
-# --- Предметы на столе: лампа, книги, раскрытая книга правил -----------------------------------
-
-func _build_table_dressing() -> void:
-	# Латунная лампа у дальнего левого угла: тёплый свет.
-	var lamp := Node3D.new()
-	lamp.name = "DeskLamp"
-	lamp.position = Vector3(-7.2, TABLE_TOP, -5.4)
-	add_child(lamp)
-	var b := brass()
-	_mesh(cyl(0.45, 0.55, 0.12), Vector3(0, 0.06, 0), b, lamp)
-	_mesh(cyl(0.06, 0.06, 1.6), Vector3(0, 0.9, 0), b, lamp)
-	var shade := mat(Color(0.3, 0.45, 0.25), 0.5)
-	shade.emission_enabled = true
-	shade.emission = Color(1.0, 0.75, 0.4)
-	shade.emission_energy_multiplier = 0.25
-	_mesh(cyl(0.3, 0.7, 0.55), Vector3(0, 1.75, 0), shade, lamp)
-	var bulb := mat(Color(1, 0.9, 0.7))
-	bulb.emission_enabled = true
-	bulb.emission = Color(1.0, 0.78, 0.45)
-	bulb.emission_energy_multiplier = 3.0
-	_mesh(SphereMesh.new(), Vector3(0, 1.45, 0), bulb, lamp).scale = Vector3.ONE * 0.25
-	var warm := OmniLight3D.new()
-	warm.light_color = Color(1.0, 0.72, 0.4)
-	warm.light_energy = 1.6
-	warm.omni_range = 6.0
-	warm.position = Vector3(0.3, 1.3, 0.3)
-	lamp.add_child(warm)
-	# Стопка старых книг у дальнего правого угла.
-	var y := TABLE_TOP
-	for i in 4:
-		var h := rng.randf_range(0.18, 0.3)
-		var book := _mesh(box(Vector3(rng.randf_range(1.1, 1.5), h, rng.randf_range(0.8, 1.0))),
-			Vector3(7.3, y + h / 2.0, -5.3), mat(Color(0.25, 0.12, 0.1).lightened(i * 0.05), 0.8))
-		book.rotation.y = rng.randf_range(-0.35, 0.35)
-		y += h
-	# Раскрытая книга запретных правил у дальнего края слева.
-	_open_book(Vector3(-4.6, TABLE_TOP, -5.6))
-	# Чернильница с пером.
-	var ink := _mesh(cyl(0.18, 0.22, 0.28, 12), Vector3(5.2, TABLE_TOP + 0.14, -5.7), mat(Color(0.05, 0.06, 0.09), 0.1, 0.2))
-	ink.name = "Inkwell"
-	var quill := _mesh(cyl(0.015, 0.05, 1.2, 6), Vector3(5.3, TABLE_TOP + 0.6, -5.75), mat(Color(0.85, 0.82, 0.75), 0.9))
-	quill.rotation = Vector3(0.3, 0, -0.45)
-
-
-func _open_book(at: Vector3) -> void:
-	var book := Node3D.new()
-	book.name = "ForbiddenBook"
-	book.position = at
-	book.rotation.y = 0.15
-	add_child(book)
-	_mesh(box(Vector3(2.3, 0.06, 1.5)), Vector3(0, 0.03, 0), mat(Color(0.2, 0.1, 0.08), 0.7), book)
-	var paper := mat(Color(0.72, 0.64, 0.47), 0.95)
-	paper.albedo_texture = _page_texture()
-	for side in [-1.0, 1.0]:
-		var page := _mesh(box(Vector3(1.05, 0.1, 1.35)), Vector3(side * 0.55, 0.1, 0), paper, book)
-		page.rotation.z = -side * 0.06
-
-
-## Страница книги: строки тушью и печать-глаз.
-func _page_texture() -> ImageTexture:
-	var img := Image.create(96, 128, false, Image.FORMAT_RGB8)
-	img.fill(Color(0.74, 0.66, 0.48))
-	var ink := Color(0.15, 0.1, 0.1)
-	for row in range(14, 120, 8):
-		var len := rng.randi_range(40, 80)
-		for x in range(8, 8 + len):
-			if rng.randf() < 0.8:
-				img.set_pixel(x, row, ink)
-	for a in 40:
-		var t := a * TAU / 40.0
-		img.set_pixelv(Vector2i(Vector2(70, 26) + Vector2(cos(t) * 10, sin(t) * 6)), Color(0.45, 0.1, 0.12))
-	return ImageTexture.create_from_image(img)
+func _ledgers() -> void:
+	var paper := mat(Color("ae8654"))
+	for i in 2:
+		var ledger := _group("Ledger", Vector3(-6.98, TABLE_TOP + 0.31 * i, -2.96), 0.14 if i else -0.09)
+		if i == 0:
+			_shade(ledger, Vector2(1.63, 1.04), 0.09, 0.28)
+		var cover := mat(Color("703328") if i else Color("273e3c"))
+		_mesh(box(Vector3(1.48, 0.21, 0.83)), Vector3(0, 0.15, 0), paper, ledger)
+		_mesh(box(Vector3(1.55, 0.31, 0.12)), Vector3(0, 0.155, 0.433), cover, ledger)
+		for y in [0.024, 0.284]:
+			_mesh(box(Vector3(1.57, 0.052, 0.94)), Vector3(0, y, 0), cover, ledger)
+		for side in [-1, 1]:
+			_mesh(box(Vector3(0.056, 0.32, 0.15)), Vector3(side * 0.54, 0.155, 0.433), bronze, ledger)
+			_mesh(box(Vector3(0.018, 0.012, 0.75)), Vector3(side * 0.67, 0.313, 0), gilt, ledger)
+			_mesh(box(Vector3(1.35, 0.012, 0.018)), Vector3(0, 0.313, side * 0.37), gilt, ledger)
+		if i:
+			_mesh(box(Vector3(0.62, 0.01, 0.325)), Vector3(0, 0.318, -0.035), paper, ledger)
+			for j in 3:
+				_mesh(box(Vector3(0.41 - j * 0.06, 0.01, 0.026)), Vector3(0, 0.33, -0.12 + j * 0.08), ebony, ledger)
+			_mesh(cyl(0.144, 0.163, 0.058, 11), Vector3(0.42, 0.34, 0.151), mat(Color("ab2018")), ledger)

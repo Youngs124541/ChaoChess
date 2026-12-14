@@ -80,18 +80,22 @@ func _ready() -> void:
 	var top := PanelContainer.new()
 	top.add_theme_stylebox_override("panel", _box(PANEL_BG, BRASS_DIM))
 	top.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	top.position = Vector2(-260, 16)
-	top.custom_minimum_size = Vector2(520, 0)
+	top.position = Vector2(-240, 16)
+	top.custom_minimum_size = Vector2(480, 0)
 	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(top)
 	var col := VBoxContainer.new()
 	col.alignment = BoxContainer.ALIGNMENT_CENTER
+	col.add_theme_constant_override("separation", 1)
 	top.add_child(col)
 	_turn_label = _make_label(col, 30, Color(1, 0.92, 0.75))
 	_check_label = _make_label(col, 26, Color(1, 0.3, 0.25))
-	_last_label = _make_label(col, 18, Color(0.85, 0.8, 0.95))
+	_last_label = _make_label(col, 17, Color(0.85, 0.8, 0.95))
 	_frozen_label = _make_label(col, 17, Color(0.62, 0.88, 1.0))
 	_frozen_label.name = "Frozen"
+	# Длинные описания карт и предметов остаются между манжетами.
+	for line in [_turn_label, _last_label, _frozen_label]:
+		line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
 	# Счёт матча и номер раунда — левый верхний угол, над рукой белых.
 	_score_panel = PanelContainer.new()
@@ -120,6 +124,8 @@ func _ready() -> void:
 	_info_label.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	_info_label.position = Vector2(18, 230)
 	_info_label.size.x = 278
+	_info_label.add_theme_constant_override("outline_size", 4)
+	_info_label.add_theme_color_override("font_outline_color", Color("100f18"))
 	_info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_info_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_info_label.text = "ЛКМ — выбрать фигуру и клетку   ПКМ / Esc — отмена   R — новый раунд   F2 — тестовые позиции"
@@ -176,6 +182,9 @@ func _ready() -> void:
 	for color in [ChessGame.WHITE, ChessGame.BLACK]:
 		_build_hand_panel(root, color)
 		_build_item_panel(root, color)
+	# Подсказка остаётся ниже панели руки, в том числе при шахе.
+	_hand_panels[0].resized.connect(func():
+		_info_label.position.y = maxf(230, _hand_panels[0].get_rect().end.y + 8))
 	_build_action_panel(root)
 	# Подтверждение и выбор превращения — поверх панелей.
 	_action_panel.move_to_front()
@@ -263,11 +272,11 @@ func _build_item_panel(root: Control, color: int) -> void:
 	if color == ChessGame.WHITE:
 		p.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 		p.grow_horizontal = Control.GROW_DIRECTION_END
-		p.position = Vector2(10, -50)
+		p.position = Vector2(10, -36)
 	else:
 		p.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 		p.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-		p.position = Vector2(-222, -50)
+		p.position = Vector2(-222, -36)
 	root.add_child(p)
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 5)

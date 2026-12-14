@@ -31,11 +31,11 @@ func top_center() -> Vector3:
 ## Колода лежит у левого края стола, ближе к игроку, сразу за лотком предметов:
 ## там ей хватает места при любой ширине доски (6, 8, 10), и её не
 ## приходится уменьшать, когда «Расширение» раздвигает рамку.
-const NEAR_SPOT := Vector3(-6.27, 0.0, 2.7)
+const NEAR_SPOT := Vector3(-6.24, 0.0, 2.665)
 
 func fit_beside_board(files: int) -> void:
 	position.x = NEAR_SPOT.x
 	position.z = NEAR_SPOT.z
 	scale = Vector3.ONE * 0.84
 	# Длинной стороной вдоль края стола, чуть небрежно.
-	rotation.y = PI / 2.0 - 0.06
+	rotation.y = PI / 2.0 - 0.038

@@ -10,6 +10,45 @@ func run_async(p_tree: SceneTree) -> void:
 	for w in [6, 8, 10]:
 		for black in [false, true]:
 			await test_board(w, black)
+	await test_table_clearance()
+
+
+func _bounds(parent: Node3D, pattern := "*") -> AABB:
+	var bounds := AABB()
+	for mesh: MeshInstance3D in parent.find_children(pattern, "MeshInstance3D", true, false):
+		# Мягкое свечение — прозрачный билборд, у него нет физической границы.
+		if mesh.mesh is QuadMesh:
+			continue
+		var part := mesh.global_transform * mesh.get_aabb()
+		bounds = part if bounds == AABB() else bounds.merge(part)
+	return bounds
+
+
+func test_table_clearance() -> void:
+	var room := ArchiveRoom.new()
+	var board := BoardView.new()
+	tree.root.add_child(room)
+	tree.root.add_child(board)
+	for width in [6, 8, 10]:
+		board.build(width, 8, _letters(width))
+		room.deck.fit_beside_board(width)
+		var deck := _bounds(room.deck)
+		var tray := _bounds(room.trays[0])
+		check(deck.position.z - tray.end.z > 0.1, "%d files: clear gap between deck and tray" % width)
+		for gap in [0.0, BoardView.RIFT_GAP]:
+			board.set_rift_gap(gap)
+			var frame := _bounds(board, "Rail*").merge(_bounds(board, "Corner*"))
+			var tag := "%d files, gap %.2f: " % [width, gap]
+			check(frame.position.x - deck.end.x > 0.1, tag + "deck clear of frame")
+			check(frame.position.x - tray.end.x > 0.1, tag + "tray clear of frame")
+			check(_bounds(room.get_node("DeskLamp")).end.x < frame.position.x, tag + "lamp outside frame")
+			check(_bounds(room.get_node("SeaChart")).position.x > frame.end.x, tag + "chart outside frame")
+			if width == 10 and gap > 0:
+				print("  10x8 deck to frame %.3f, deck to tray %.3f, tray to frame %.3f" % [
+					frame.position.x - deck.end.x, deck.position.z - tray.end.z, frame.position.x - tray.end.x])
+	board.queue_free()
+	room.queue_free()
+	await frames(1)
 
 
 func _letters(w: int) -> PackedStringArray:
